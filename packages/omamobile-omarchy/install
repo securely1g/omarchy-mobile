@@ -36,3 +36,13 @@ install -Dm644 version "$d/usr/share/omamobile/omarchy/version"
 for f in legacy-4.0.6/*.patch; do
   install -Dm644 "$f" "$d/usr/share/omamobile/omarchy/legacy-4.0.6/${f##*/}"
 done
+# Ship the opt-in managed lock as assets only. Its provisioner applies the
+# appropriate baseline patch and PAM stacks when it enrolls a device.
+managed=$d/usr/share/omamobile/omarchy/managed-lock
+install -Dm755 managed-lock/build.py "$managed/build.py"
+for f in managed-lock/*.patch managed-lock/*.qml managed-lock/*.js; do
+  install -Dm644 "$f" "$managed/${f##*/}"
+done
+for f in managed-lock/pam/*; do
+  install -Dm644 "$f" "$managed/pam/${f##*/}"
+done
