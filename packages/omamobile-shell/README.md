@@ -132,6 +132,23 @@ stay. Chromium's version is read only immediately before writing a missing UA.
 No browser profile or site zoom changes. Chrome defaults are deferred until
 its quote-aware launcher is released separately in omarchy-pkgs.
 
+## USB power menu navigation test
+
+On an unlocked, ordinary 960×2080 phone VM, expand Quick Settings. The host test
+uses QEMU pointer input and English Tesseract OCR to check the Settings gear,
+Setup, the USB power page and Back. Give it the VM's QMP socket and, optionally,
+a new screenshot directory.
+
+```sh
+python3 packages/omamobile-shell/test/usb-power-navigation.py \
+  --qmp /path/to/qmp.sock --captures /tmp/usb-menu-captures
+```
+
+For a headless GPU, append `--grab` and a command that emits a PNG screenshot
+of the running Wayland guest session. For example, an SSH alias for the
+graphical user can run `--grab ssh phone-vm systemd-run --user --pipe --quiet grim -`
+with the session's Wayland environment imported into its user manager.
+
 ## Device settings
 
 After the shared rules, `hypr/phone.lua` loads `/usr/share/omamobile/hypr/device.lua` if a device package installs one, for settings only that phone needs (an inner and an outer panel, its own input devices). Every session that loads `phone.lua` (setup-user adds it to `looknfeel.lua`) gets it, new and existing users alike. It runs under `pcall`: a syntax or runtime error in the device file is logged and the shared rules stay in force. With no device file nothing changes, so every phone today is unaffected.

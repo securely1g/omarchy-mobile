@@ -9,6 +9,7 @@ Operation = Upgrade
 Type = Package
 Target = omarchy
 Target = omarchy-dev
+Target = omarchy-settings
 Target = omamobile-omarchy
 
 [Action]

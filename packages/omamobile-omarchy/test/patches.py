@@ -88,7 +88,7 @@ def write_series(d, patches):
     return d
 
 
-def install_omarchy(root, version, files, links):
+def install_omarchy(root, version, files, links, package="omarchy"):
     """What pacman does on an install or upgrade: every file of the package
     written, the local database entry replaced. Files outside it stay."""
     for rel, text in files.items():
@@ -105,12 +105,12 @@ def install_omarchy(root, version, files, links):
             os.unlink(p)
         os.symlink(target, p)
     db = os.path.join(root, "var/lib/pacman/local")
-    for old in glob.glob(os.path.join(db, "omarchy-*")):
+    for old in glob.glob(os.path.join(db, package + "-[0-9]*")):
         shutil.rmtree(old)
-    entry = os.path.join(db, "omarchy-%s" % version)
+    entry = os.path.join(db, "%s-%s" % (package, version))
     os.makedirs(entry)
     with open(os.path.join(entry, "desc"), "w") as f:
-        f.write("%%NAME%%\nomarchy\n\n%%VERSION%%\n%s\n\n" % version)
+        f.write("%%NAME%%\n%s\n\n%%VERSION%%\n%s\n\n" % (package, version))
     lines = ["#mtree", "/set type=file uid=0 gid=0 mode=644"]
     for rel, text in sorted(files.items()):
         lines.append("./%s time=1.0 size=%d sha256digest=%s" % (rel, len(text.encode()), sha(text.encode())))
@@ -304,6 +304,38 @@ def synthetic(t):
     ok(all(f.startswith("usr/share/omarchy/") for p in pats for f in p.files), "shipped series: paths land in /usr/share/omarchy")
 
 
+def split_settings_menu(t):
+    root = os.path.join(t, "split-settings")
+    menu = "usr/share/omarchy/default/omarchy/omarchy-menu.jsonc"
+    original = ('{\n  // Setup\n'
+                '  "setup.monitors": {"icon":"󰍹","label":"Monitors","action":"omarchy-launch-config-editor \\"$HOME/.config/hypr/monitors.lua\\""},\n}\n')
+    files = {menu: original}
+    series = os.path.join(root, "usr/share/omamobile/omarchy/patches")
+    os.makedirs(series)
+    patch = "90001-menu-usb-power-settings.patch"
+    shutil.copy(os.path.join(SERIES, patch), series)
+
+    install_omarchy(root, "4.5.0-3", files, {}, package="omarchy-settings")
+    rc, out = run(root, "apply")
+    ok(rc == 0 and "not installed" in out and read(root, menu) == original,
+       "settings alone does not select a core patch family")
+
+    install_omarchy(root, "4.5.0-3", {}, {})
+    rc, out = run(root, "apply")
+    patched = read(root, menu)
+    ok(rc == 0 and patched.count('"setup.usb-power"') == 1
+       and patched.index('"setup.usb-power"') < patched.index('"setup.monitors"'),
+       "90001 applies to the settings-owned menu above Monitors")
+    rc, out = run(root, "apply")
+    ok(rc == 0 and "already applied" in out and read(root, menu) == patched,
+       "running the current series twice keeps exactly one USB entry")
+
+    install_omarchy(root, "4.5.1-1", files, {}, package="omarchy-settings")
+    rc, out = run(root, "apply", "--hook")
+    ok(rc == 0 and read(root, menu) == patched and run(root, "verify")[0] == 0,
+       "a settings-only upgrade restores the entry using the core package's series")
+
+
 # ---------------------------------------------------------------- the real package
 
 
@@ -323,6 +355,23 @@ def real_package(t):
     version = info["pkgver"]
     selected_series = os.path.join(PKG, "legacy-4.0.6") if version.startswith("4.0.6-") else SERIES
 
+    settings_tree = None
+    if version.startswith("4.5.0-"):
+        archive = os.environ.get("OMARCHY_SETTINGS_PKG")
+        if not archive:
+            pattern = os.path.join(os.path.dirname(pkg), "omarchy-settings-%s-*.pkg.tar.*" % version)
+            archive = next((p for p in sorted(glob.glob(pattern)) if not p.endswith(".sig")), None)
+        if not archive:
+            print("ok - real 4.5 rehearsal # SKIP supply the matching omarchy-settings archive with OMARCHY_SETTINGS_PKG")
+            return
+        settings_tree = os.path.join(t, "settings-pkg")
+        os.makedirs(settings_tree)
+        subprocess.run(["bsdtar", "-xf", archive, "-C", settings_tree], check=True)
+        with open(os.path.join(settings_tree, ".PKGINFO")) as f:
+            settings_info = dict(line.strip().split(" = ", 1) for line in f if " = " in line)
+        if (settings_info["pkgname"], settings_info["pkgver"]) != ("omarchy-settings", version):
+            raise ValueError("The menu rehearsal needs the matching omarchy-settings package")
+
     def make_root(name, mtree_from):
         root = os.path.join(t, name)
         os.makedirs(root)
@@ -333,6 +382,14 @@ def real_package(t):
             f.write("%%NAME%%\nomarchy\n\n%%VERSION%%\n%s\n\n" % version)
         if mtree_from:
             shutil.copy(mtree_from, os.path.join(entry, "mtree"))
+        if settings_tree:
+            shutil.copytree(os.path.join(settings_tree, "usr"), os.path.join(root, "usr"),
+                            dirs_exist_ok=True, symlinks=True)
+            settings_entry = os.path.join(root, "var/lib/pacman/local/omarchy-settings-" + version)
+            os.makedirs(settings_entry)
+            with open(os.path.join(settings_entry, "desc"), "w") as f:
+                f.write("%%NAME%%\nomarchy-settings\n\n%%VERSION%%\n%s\n\n" % version)
+            shutil.copy(os.path.join(settings_tree, ".MTREE"), os.path.join(settings_entry, "mtree"))
         return root, entry
 
     if version.startswith("4.5.0-"):
@@ -1149,6 +1206,7 @@ def mod_patch(root, path):
 def main():
     with tempfile.TemporaryDirectory(prefix="omamobile-omarchy-test-") as t:
         synthetic(t)
+        split_settings_menu(t)
         real_package(t)
     return 1 if failures else 0
 
