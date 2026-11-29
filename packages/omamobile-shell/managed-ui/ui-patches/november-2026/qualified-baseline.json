@@ -1,0 +1,21 @@
+{
+  "version": 1,
+  "omarchy_version": "4.5.0",
+  "mobile_shell_version": "0.2.132",
+  "files": {
+    "usr/share/omamobile/shell/plugins/omamobile.home/CommandWidget.qml": "f5e02c71e6c8c1e692d658ee01a0a1010e43eb541d1ecd628ddc7f8debcfad6d",
+    "usr/share/omamobile/shell/plugins/omamobile.home/Home.qml": "8adad2787d8b861b6b16e3908aa11678d7f2939576925251c040d1206a1ee061",
+    "usr/share/omamobile/shell/plugins/omamobile.home/OwlCell.qml": "b3bc7de1b0043b8a426cce21192594670d2c8a4004f57dbfceab6e8d0ee840c9",
+    "usr/share/omamobile/shell/plugins/omamobile.home/OwlPhoneHost.qml": "4b58a7cb8bf9e94bb37ef45b9e60c8701e7f2b6d2196d4ac7879d7081a697744",
+    "usr/share/omamobile/shell/plugins/omamobile.home/UserWidgetCell.qml": "cc0123a8b3489256965dd3ef98865a3453cc803070ad57b5e3ca0c6e0bdc75a6",
+    "usr/share/omamobile/shell/plugins/omamobile.home/WidgetHost.qml": "96bc97c3da98c476a63e313ed91f2eb61a05913beb7c7e9a587fe21d0da1bdad",
+    "usr/share/omamobile/shell/plugins/omamobile.launcher/Launcher.qml": "388b10aec32036e6b985aa1e01e9b239e1a93ef08d5437759bea4107ac17b37f",
+    "usr/share/omamobile/shell/plugins/omamobile.quicksettings/QuickSettings.qml": "adbbf3bb366a5c3e6b8c33aa6d80cc3d7ea25469ef20f083792d8f1442180a74",
+    "usr/share/omamobile/shell/plugins/omamobile.voice/Voice.qml": "cb73a697fe1310609544825413d66c7d31033a8e72ac06ece91813949a0a7636",
+    "usr/share/omarchy/shell/plugins/background/Background.qml": "a4212fd9be47bdd79124fac2f092536de519848792c87bdc5b0c2da781a7dffe",
+    "usr/share/omarchy/shell/plugins/notifications/Service.qml": "9b0b092d144e77d3426b3b87ade362bec7ee501b78f1abb2014351e7e54a7901",
+    "usr/share/omarchy/shell/services/AppLibrary.qml": "a3febeeb56514b861240c017b8beea44976fe80bdafde5f6f8ec04a79e76444f",
+    "usr/share/omarchy/shell/services/PluginRegistry.qml": "3acf0f442fd8da5b9acd1eaf4cd19b7617cbe22d29bedb22e5a3bd527a8421d1",
+    "usr/share/omarchy/shell/shell.qml": "d6d99af10ca020ca2c578bc7f67bf674d954efc206012a71af6769c662c37c37"
+  }
+}
