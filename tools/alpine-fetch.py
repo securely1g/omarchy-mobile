@@ -6,9 +6,96 @@ Usage: alpine-fetch.py <alpine-version> <download-dir> <package>...
 Prints the paths of the downloaded .apk files. Exits, before downloading or
 printing anything, if a package or a dependency has no package or provider in
 either index.
+
+OMAMOBILE_ALPINE_LOCK selects an offline JSON lock: schema_version 1,
+alpine_version, rootfs {filename, sha256}, and requests [{packages, files}].
+Each packages array is an allowed command-line request; its files object maps
+the complete pinned dependency closure's APK basenames to SHA-256.
+Nothing is fetched or printed unless all selected files verify. In this mode,
+--check-rootfs <version> <tarball> checks the separately cached root filesystem.
 """
-import base64, hashlib, io, os, re, sys, tarfile, urllib.request
+import base64, hashlib, io, json, os, re, stat, sys, tarfile, urllib.request
 from pathlib import Path
+
+
+def unique_object(pairs):
+    result = {}
+    for key, value in pairs:
+        if key in result:
+            raise ValueError("duplicate offline lock key")
+        result[key] = value
+    return result
+
+
+def checked_file(path, expected):
+    path = Path(path).absolute()
+    if path.resolve() != path or not stat.S_ISREG(path.lstat().st_mode):
+        raise ValueError("offline cache needs a regular nonsymlink file: " + str(path))
+    if not isinstance(expected, str) or not re.fullmatch("[0-9a-f]{64}", expected):
+        raise ValueError("invalid offline checksum")
+    with path.open("rb") as stream:
+        actual = hashlib.file_digest(stream, "sha256").hexdigest()
+    if actual != expected:
+        raise ValueError("offline checksum mismatch: " + path.name)
+    return path
+
+
+def offline(argv, lock_path):
+    with Path(lock_path).open("rb") as stream:
+        data = stream.read(1024 * 1024 + 1)
+    if len(data) > 1024 * 1024:
+        raise ValueError("offline lock is too large")
+    lock = json.loads(data, object_pairs_hook=unique_object)
+    if (not isinstance(lock, dict)
+            or set(lock) != {"schema_version", "alpine_version", "rootfs", "requests"}
+            or type(lock["schema_version"]) is not int or lock["schema_version"] != 1):
+        raise ValueError("invalid offline lock schema")
+    rootfs = bool(argv and argv[0] == "--check-rootfs")
+    args = argv[1:] if rootfs else argv
+    if len(args) < 2 or args[0] != lock["alpine_version"]:
+        raise ValueError("offline Alpine version differs")
+    version, destination, *wanted = args
+    if rootfs:
+        pin = lock["rootfs"]
+        if (wanted or not isinstance(pin, dict) or set(pin) != {"filename", "sha256"}
+                or pin["filename"] != f"alpine-minirootfs-{version}-aarch64.tar.gz"
+                or Path(destination).name != pin["filename"]):
+            raise ValueError("unexpected offline root filesystem")
+        checked_file(destination, pin["sha256"])
+        return
+    if not wanted or len(set(wanted)) != len(wanted) or not isinstance(lock["requests"], list):
+        raise ValueError("invalid offline package request")
+    matches = []
+    for request in lock["requests"]:
+        if (not isinstance(request, dict) or set(request) != {"packages", "files"}
+                or not isinstance(request["packages"], list)
+                or not all(isinstance(name, str) for name in request["packages"])
+                or len(set(request["packages"])) != len(request["packages"])):
+            raise ValueError("invalid offline request definition")
+        if set(request["packages"]) == set(wanted):
+            matches.append(request)
+    if len(matches) != 1:
+        raise ValueError("unlisted or ambiguous offline package request")
+    files = matches[0]["files"]
+    if not isinstance(files, dict) or not files:
+        raise ValueError("empty offline package closure")
+    paths = []
+    for name, checksum in sorted(files.items()):
+        if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.+-]*\.apk", name):
+            raise ValueError("invalid offline package filename")
+        paths.append(checked_file(Path(destination) / name, checksum))
+    for path in paths:
+        print(path)
+
+
+if "OMAMOBILE_ALPINE_LOCK" in os.environ:
+    try:
+        offline(sys.argv[1:], os.environ["OMAMOBILE_ALPINE_LOCK"])
+    except (ValueError, OSError, TypeError, KeyError) as error:
+        sys.exit("alpine-fetch: " + str(error))
+    sys.exit(0)
+if len(sys.argv) < 3 or sys.argv[1] == "--check-rootfs":
+    sys.exit("alpine-fetch: expected version, directory and packages; --check-rootfs requires an offline lock")
 
 version, dest, wanted = sys.argv[1], Path(sys.argv[2]), sys.argv[3:]
 branch = "v" + ".".join(version.split(".")[:2])

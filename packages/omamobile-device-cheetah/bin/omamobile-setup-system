@@ -3,7 +3,57 @@
 # Omamobile's system setup: what a platform's "setup-system" step does in
 # Omarchy's lifecycle contract. Runs as root; safe to rerun.
 #   omamobile-setup-system [timezone]
+#   omamobile-setup-system --offline-root /absolute/image/root
+# Offline mode runs on the builder, generates locale data in a chroot and
+# enables the same units without starting services. It prints a JSON receipt.
 set -euo pipefail
+
+system_units=(systemd-timesyncd.service omamobile-sensor-proxy.service
+  omamobile-speaker-protection.service omamobile-nfc-open.service
+  omamobile-gnss-nmea.socket omamobile-gnss-lto.timer)
+user_units=(omamobile-geoclue-agent.service)
+
+if [[ ${1:-} == --offline-root ]]; then
+  [[ $# == 2 && $2 == /* && $2 != / && -d $2 && $(realpath -e -- "$2") == "$2" ]] || {
+    echo 'omamobile-setup-system: use an absolute nonsymlink offline root other than /' >&2; exit 1;
+  }
+  offline_root=$2
+  export SYSTEMD_OFFLINE=1
+  # Avoid following an image-controlled locale path back into the builder.
+  generate=$(python3 -I - "$offline_root" <<'PY'
+from pathlib import Path
+import sys
+root = Path(sys.argv[1])
+for name in ("etc/locale.gen", "etc/locale.conf", "usr/lib/locale/locale-archive"):
+    path = root / name
+    if path.resolve() != path:
+        sys.exit("omamobile-setup-system: symlink in offline locale path: " + name)
+locale = root / "etc/locale.gen"
+lines = locale.read_text().splitlines()
+configured = any(line.strip() == "en_US.UTF-8 UTF-8" for line in lines)
+lines = ["en_US.UTF-8 UTF-8" if line.lstrip("# ").strip() == "en_US.UTF-8 UTF-8" else line for line in lines]
+if "en_US.UTF-8 UTF-8" not in lines:
+    lines.append("en_US.UTF-8 UTF-8")
+locale.write_text("\n".join(lines) + "\n")
+(root / "etc/locale.conf").write_text("LANG=en_US.UTF-8\n")
+print("yes" if not configured or not (root / "usr/lib/locale/locale-archive").is_file() else "no")
+PY
+  )
+  if [[ $generate == yes ]]; then
+    chroot "$offline_root" env SYSTEMD_OFFLINE=1 locale-gen >&2
+  fi
+  systemctl --root="$offline_root" enable "${system_units[@]}" >&2
+  systemctl --root="$offline_root" --global enable "${user_units[@]}" >&2
+  python3 -I - "${system_units[@]}" -- "${user_units[@]}" <<'PY'
+import json, sys
+units = sys.argv[1:]
+split = units.index("--")
+print(json.dumps(dict(schema_version=1, locale="en_US.UTF-8", system_units=units[:split],
+                     user_units=units[split + 1:], services_started=False)))
+PY
+  exit 0
+fi
+[[ $# -le 1 && ${1:-} != --* ]] || { echo 'omamobile-setup-system: unexpected arguments' >&2; exit 1; }
 
 # UTF-8 locale (Qt and Omarchy's tools expect one)
 sed -i 's/^#\(en_US.UTF-8 UTF-8\)/\1/' /etc/locale.gen
@@ -14,14 +64,13 @@ echo "LANG=en_US.UTF-8" > /etc/locale.conf
 if [[ -n ${1:-} ]]; then
   ln -sf "/usr/share/zoneinfo/$1" /etc/localtime
 fi
-systemctl enable --now systemd-timesyncd >/dev/null 2>&1 || true
+systemctl enable --now "${system_units[0]}" >/dev/null 2>&1 || true
 
 # The phone's services from the other Omamobile packages: enabled here,
 # once, because packages don't enable units themselves (the device package
 # ships its own boot units as .wants links). The fingerprint service stays
 # off: its first start writes Trusty's secure storage (FINGERPRINT-PLAN).
-for unit in omamobile-sensor-proxy.service omamobile-speaker-protection.service \
-    omamobile-nfc-open.service omamobile-gnss-nmea.socket omamobile-gnss-lto.timer; do
+for unit in "${system_units[@]:1}"; do
   systemctl cat "$unit" >/dev/null 2>&1 && systemctl enable "$unit" >/dev/null 2>&1 || true
 done
 
@@ -30,5 +79,5 @@ done
 # nothing can get a position (2026.11.08: the tile had to be switched off and
 # on once). The same three things "omamobile-gnss on" turns on.
 if systemctl is-enabled -q omamobile-gnss-nmea.socket 2>/dev/null; then
-  systemctl --global enable omamobile-geoclue-agent.service >/dev/null 2>&1 || true
+  systemctl --global enable "${user_units[@]}" >/dev/null 2>&1 || true
 fi

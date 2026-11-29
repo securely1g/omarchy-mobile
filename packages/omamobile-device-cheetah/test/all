@@ -412,9 +412,10 @@ pass "the USB gadget keeps one pair of addresses across boots, is put back toget
 
 # Location's agent goes with its socket (2026.11.08 enabled only the socket)
 grep -A1 -F 'systemctl is-enabled -q omamobile-gnss-nmea.socket' bin/omamobile-setup-system |
-  grep -cF -- '--global enable omamobile-geoclue-agent.service' >/dev/null ||
+  grep -cF -- '--global enable "${user_units[@]}"' >/dev/null ||
   fail "omamobile-setup-system enables GeoClue's agent with the Location socket"
 pass "the setup step turns GeoClue's agent on with the Location socket"
+python3 -B test/setup-system.py
 # Off-mode charging (0.1.55). The generator makes omamobile-charger.target
 # the default of a charger boot only, from the early folder (before /etc),
 # and /etc/omamobile/charger-mode-disable turns it off.

@@ -2,6 +2,18 @@
 
 Omamobile's system support for the Google Pixel 7 Pro (codename cheetah, Tensor G2 / gs201). It sits beside Omarchy's own packages, the way `omarchy-mac` adds Apple Silicon support.
 
+Image builders can run `omamobile-setup-system --offline-root /absolute/image/root`
+on the builder after installing the device and service packages. The root must
+be an existing nonsymlink directory other than `/`. This mode configures the
+UTF-8 locale (using `chroot` for `locale-gen` when needed) and enables the same
+system and global user units as normal setup. It uses `systemctl --root`, never
+starts services, and fails on missing units or command errors. Standard output
+is a JSON receipt with `schema_version: 1`, `locale`, `system_units`, `user_units`
+and `services_started: false`; command diagnostics go to standard error. The
+builder remains responsible for its staging-root authorization and namespace
+isolation. The existing no-flag setup, including optional timezone and live NTP
+start, is unchanged.
+
 | Path | Installs to | What it does |
 | --- | --- | --- |
 | `bin/omamobile-boot-success` + `vendor/systemd/system/omamobile-boot-success.service` | `/usr/bin`, `/usr/lib/systemd/system` (enabled by a vendor wants link) | Marks the booted A/B slot successful after each healthy boot, as Android's boot-control service does |
