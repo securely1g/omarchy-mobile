@@ -28,6 +28,7 @@
 #   - the toggle is off, the screen is on, or the lock isn't secure;
 #   - Omarchy's "Stay awake" is on (the quick-settings tile);
 #   - an SSH session is open (the USB link drops while the phone sleeps);
+#   - a USB data connection is active on the Pixel 7 Pro;
 #   - something holds a logind sleep inhibitor in block mode (a call, GNSS,
 #     systemd-inhibit --what=sleep);
 #   - a PipeWire sink is RUNNING (media playing).
@@ -105,6 +106,20 @@ ssh_open() {
   [[ -n $out ]]
 }
 
+# The Pixel 7 Pro can report a stale gadget and carrier after an unplug. Check
+# physical VBUS first. Read the whole attribute, including one with no newline.
+usb_data_connected() {
+  local gadget=$sys/class/udc/11210000.usb present= function= state= carrier=
+  read -r -d '' present <"$sys/class/power_supply/max77759-charger/present" || :
+  [[ $present == 1 ]] || return 1
+  read -r -d '' function <"$gadget/function" || :
+  [[ $function == g1 ]] || return 1
+  read -r -d '' state <"$gadget/state" || :
+  [[ $state == configured || $state == suspended ]] || return 1
+  read -r -d '' carrier <"$sys/class/net/usb0/carrier" || :
+  [[ $carrier == 1 ]]
+} 2>/dev/null
+
 # Who holds a logind sleep inhibitor in block mode (delay-mode ones, such as
 # NetworkManager's or the lock's, only delay sleep).
 blockers() {
@@ -127,6 +142,7 @@ refusal() {
   secure || { echo "the lock isn't secure"; return 0; }
   [[ -e $stay_awake ]] && { echo "Stay awake is on"; return 0; }
   ssh_open && { echo "an SSH session is open"; return 0; }
+  usb_data_connected && { echo "USB data is connected"; return 0; }
   who=$(blockers | head -n 1)
   [[ -n $who ]] && { echo "a sleep inhibitor is held ($who)"; return 0; }
   who=$(playing)
@@ -148,12 +164,16 @@ wake_reason() {
 }
 
 request() {
-  log "sleeping ($1)"
   # The lock goes back to its glance view before the freeze, for a screen
   # that went dark some way that didn't tell it (patches/omarchy/0023): the
   # next wake finds the glance, and a touch that wakes it only wakes it.
   # Bounded: a stuck shell must not hold the watcher up.
   timeout 3 omarchy-shell lock dark >/dev/null 2>&1
+  if usb_data_connected; then
+    log "not sleeping: USB data is connected"
+    return 0
+  fi
+  log "sleeping ($1)"
   systemctl suspend 2>&1 | sed 's/^/omamobile-sleepd: systemctl: /'
 }
 

@@ -352,7 +352,7 @@ bring-up experience on this phone, every item matching Google's sources):
 | Dark resume (RTC, BT, gauge, AoC) | Panel stays off. Back to sleep after a **5 s grace**, or when the inhibitor that justified the wake is released (an alarm's own unit, a sync job), capped at 60 s |
 | Screen on, any state | Never suspend (the watcher only acts with the panel off) |
 
-**What keeps the phone awake** (as built on `suspend-tier1`, 2026-10-26).
+**What keeps the phone awake**
 Logind `--what=sleep` inhibitors in block mode are honoured by `systemctl
 suspend`; the watcher also reads them (`ListInhibitors`), so it doesn't
 send requests logind would refuse. Delay-mode inhibitors (NetworkManager,
@@ -364,6 +364,7 @@ the lock screen) only delay sleep and don't count.
 | Screen on, or the lock not `secure` | never sleeps; only a positive "off" (bl_power != 0 or every monitor DPMS off) counts | `omamobile-sleepd` |
 | Stay awake | Omarchy's idle indicator (`omarchy-toggle-idle stay-awake`, the quick-settings tile) also keeps the phone out of sleep, screen off or not: the user's "Keep awake" for a download or a long task | `omamobile-sleepd` |
 | An SSH session | any established connection to port 22 (`ss`); if `ss` can't answer, it refuses. We work over USB SSH, and the link drops in sleep | `omamobile-sleepd` |
+| USB data | On the Pixel 7 Pro, physical charger presence, a configured or suspended `g1` USB gadget, and `usb0` carrier must all be present. The watcher checks again after preparing the lock screen and before asking logind to suspend. A charge-only cable or stale gadget state after unplugging allows the usual sleep checks to continue. | `omamobile-sleepd` 0.2.160 |
 | Media playing | a PipeWire sink in state `RUNNING` (`pactl list short sinks`; idle sinks read IDLE or SUSPENDED). Checked by the watcher itself rather than an inhibitor in `omamobile-audio` | `omamobile-sleepd` |
 | A call ringing or in progress | a block inhibitor ("Omamobile calls") while omatel's agent lists any call, held by the call card's watcher (not the bar's `--observe` copy) | `omamobile-call-watch` |
 | A GNSS session | the stack's unit runs under `systemd-inhibit --what=sleep --mode=block` ("Omamobile GNSS"); it ends with the stack, a minute after the last client | omamobile-gnss 0.2.2 |

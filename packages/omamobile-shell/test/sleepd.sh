@@ -9,6 +9,10 @@ set -euo pipefail
 here=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)
 t=$(mktemp -d); trap 'rm -rf "$t"' EXIT
 F=$t/bin; mkdir -p "$F" "$t/sys/power/suspend_stats" "$t/sys/class/backlight/panel" "$t/proc" "$t/home"
+usb_power=$t/sys/class/power_supply/max77759-charger/present
+usb_function=$t/sys/class/udc/11210000.usb/function
+usb_state=$t/sys/class/udc/11210000.usb/state
+usb_carrier=$t/sys/class/net/usb0/carrier
 fail() { printf 'not ok - %s\n' "$1" >&2; sed 's/^/# /' "$t/log" "$t/out" >&2 2>/dev/null; exit 1; }
 fake() { printf '#!/bin/bash\nT=%q\n%s\n' "$t" "$2" >"$F/$1"; chmod +x "$F/$1"; }
 
@@ -27,6 +31,11 @@ if [[ -f $T/off_at ]] && (( $(cat "$T/clock") >= $(cat "$T/off_at") )); then rm 
 # "the screen lights up" at a given time; "the inhibitor is released" at a given time.
 if [[ -f $T/lit_at ]] && (( $(cat "$T/clock") >= $(cat "$T/lit_at") )); then rm -f "$T/lit_at"; echo 0 >"$T/sys/class/backlight/panel/bl_power"; echo true >"$T/dpms"; fi
 if [[ -f $T/release_at ]] && (( $(cat "$T/clock") >= $(cat "$T/release_at") )); then rm -f "$T/release_at"; : >"$T/inhibitors"; fi
+# A cable is unplugged: only VBUS falls, leaving stale gadget state and carrier.
+if [[ -f $T/unplug_at ]] && (( $(cat "$T/clock") >= $(cat "$T/unplug_at") )); then
+  rm -f "$T/unplug_at"
+  echo 0 >"$T/sys/class/power_supply/max77759-charger/present"
+fi
 # "a sleep logind never announced ends" at a given time (a raw freeze, as a sleep series does it): the
 # count of completed suspends goes up and the wake reason is set, with no signal to the watcher.
 if [[ -f $T/woke_at ]] && (( $(cat "$T/clock") >= $(cat "$T/woke_at") )); then rm -f "$T/woke_at"
@@ -35,7 +44,13 @@ fake omarchy-toggle-enabled '[[ $1 == omamobile-sleep && -f $T/toggle ]]'
 fake omarchy-hw-display 'echo panel'
 fake hyprctl '[[ $1 == monitors ]] && printf "[{\"dpmsStatus\": %s}]\n" "$(cat "$T/dpms")"'
 fake omarchy-shell '[[ "$*" == "lock status" ]] && echo x >>"$T/lockcalls" && printf "{\"locked\":true,\"secure\":%s}\n" "$(cat "$T/secure")"
-[[ "$*" == "lock dark" ]] && echo "omarchy-shell lock dark at $(cat "$T/clock")" >>"$T/log"
+if [[ "$*" == "lock dark" ]]; then
+  echo "omarchy-shell lock dark at $(cat "$T/clock")" >>"$T/log"
+  if [[ -f $T/plug_at_lock ]]; then
+    rm -f "$T/plug_at_lock"
+    echo 1 >"$T/sys/class/power_supply/max77759-charger/present"
+  fi
+fi
 true'
 fake ss 'cat "$T/ssh"'
 fake busctl '# the resume listener (busctl wait): a FIFO stands in for the logind signals; none: it fails and the poll carries on
@@ -65,6 +80,7 @@ reset() {
   printf ' 111:         76          1  gpa10   0 Edge      KEY_POWER\n' >>"$t/proc/interrupts"
   printf ' 59:         12          0  gpa4   0 Edge      Power\n' >>"$t/proc/interrupts"
   rm -f "$t/wake_irq" "$t/sys/power/pm_wakeup_irq" "$t/on_resume" "$t/now_at" "$t/off_at" "$t/lit_at" "$t/release_at" "$t/woke_at" "$t/active" "$t/home/.local/state/omarchy/indicators/stay-awake"
+  rm -f "$usb_power" "$usb_function" "$usb_state" "$usb_carrier" "$t/unplug_at" "$t/plug_at_lock"
   : >"$t/lockcalls"
 }
 # Watch until the fake clock reaches 1000 + $1.
@@ -79,6 +95,13 @@ sleepd() {
 }
 suspends() { grep -c '^systemctl suspend' "$t/log" || true; }
 first_at() { sed -n 's/^systemctl suspend at //p' "$t/log" | sed -n 1p; }
+usb_connected() {
+  mkdir -p "${usb_power%/*}" "${usb_function%/*}" "${usb_carrier%/*}"
+  echo 1 >"$usb_power"
+  echo g1 >"$usb_function"
+  echo "${1:-configured}" >"$usb_state"
+  echo 1 >"$usb_carrier"
+}
 
 reset; watch 100
 [[ $(suspends) -ge 1 ]] || fail "screen off and locked: it sleeps"
@@ -256,3 +279,48 @@ echo true >"$t/dpms"; echo 0 >"$t/sys/class/backlight/panel/bl_power"
 out=$(sleepd check) && fail "check: exit 1 with the screen on"
 [[ $out == "not sleeping: the screen is on" ]] || fail "check names the reason ($out)"
 echo "ok - sleepd: check names what stops sleep"
+
+# USB data blocks automatic and power-key suspend, including a host that has
+# suspended its bus. The fixtures leave SSH, logind and media blockers clear.
+for state in configured suspended; do
+  reset; usb_connected "$state"
+  status=0; out=$(sleepd check) || status=$?
+  [[ $status == 1 && $out == "not sleeping: USB data is connected" ]] || fail "check: USB $state is a sleep blocker (exit $status, $out)"
+  watch 70
+  [[ $(suspends) == 0 && $(grep -c 'not sleeping: USB data is connected' "$t/out") == 1 ]] || fail "USB $state stays awake and reports a single refusal"
+done
+reset; usb_connected; echo 1004 >"$t/now_at"; watch 20
+[[ $(suspends) == 0 ]] && grep -q 'not sleeping: USB data is connected' "$t/out" || fail "USB blocks a power-key request sent to the watcher"
+reset; usb_connected; sleepd now >"$t/out"
+[[ $(suspends) == 0 ]] && grep -q 'not sleeping: USB data is connected' "$t/out" || fail "USB blocks a power-key request with no watcher running"
+
+reset; usb_connected; echo 1040 >"$t/unplug_at"; watch 100
+at=$(first_at)
+[[ -n $at ]] && ((at >= 1040 && at <= 1074)) || fail "USB unplug allows automatic sleep by the next recheck (at ${at:-never})"
+for state in configured suspended; do
+  reset; usb_connected "$state"; echo 0 >"$usb_power"
+  out=$(sleepd check) || fail "absent VBUS overrides stale gadget state $state ($out)"
+done
+reset; usb_connected; echo powered >"$usb_state"
+out=$(sleepd check) || fail "USB charge-only attachment allows sleep ($out)"
+sleepd now >"$t/out"
+[[ $(suspends) == 1 ]] || fail "a charger does not veto a power-key suspend"
+reset; usb_connected; echo 0 >"$usb_carrier"
+out=$(sleepd check) || fail "a gadget without data carrier allows sleep ($out)"
+reset; usb_connected; echo other >"$usb_function"
+out=$(sleepd check) || fail "a non-Omamobile gadget allows sleep ($out)"
+for signal in "$usb_power" "$usb_function" "$usb_state" "$usb_carrier"; do
+  reset; usb_connected; rm -f "$signal"
+  out=$(sleepd check) || fail "missing USB ${signal##*/} allows sleep ($out)"
+  printf '\xff\n' >"$signal"
+  out=$(sleepd check) || fail "invalid USB ${signal##*/} allows sleep ($out)"
+done
+
+# Connect after the first refusal check, during the lock preparation itself.
+for mode in watch now; do
+  reset; usb_connected; echo 0 >"$usb_power"; touch "$t/plug_at_lock"
+  if [[ $mode == watch ]]; then watch 50; else sleepd now >"$t/out"; fi
+  grep -q '^omarchy-shell lock dark' "$t/log" && [[ ! -e $t/plug_at_lock ]] || fail "$mode reaches lock preparation and the USB data connection forms"
+  [[ $(suspends) == 0 ]] && grep -q 'not sleeping: USB data is connected' "$t/out" || fail "$mode rechecks USB after lock preparation and before suspend"
+done
+echo "ok - sleepd: USB data blocks suspend, including late attachment, and unplugging or charging allows sleep"
