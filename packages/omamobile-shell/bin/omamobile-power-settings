@@ -1,0 +1,24 @@
+#!/bin/sh
+# SPDX-License-Identifier: MIT
+# The managed shell already decides whether its Settings gear is available.
+# Ask it for the same decision even if the menu was opened another way.
+available() {
+    [ -x /usr/bin/omamobile-usb-awake ] || return 1
+    [ -e /usr/share/omamobile/managed-ui/ManagedUiPolicy.qml ] || return 0
+    omarchy-shell shell call omamobile.quicksettings state '' 2>/dev/null |
+        jq -e '.parentManaged == false' >/dev/null
+}
+
+case "$#:${1-}" in
+    0:) available && exec /usr/bin/qs -n -p /usr/share/omamobile/power-settings ;;
+    1:--available) available ;;
+    2:--set)
+        case "$2" in on|off) ;; *) exit 2 ;; esac
+        available || exit 1
+        if /usr/bin/sudo -n -l -- /usr/bin/omamobile-usb-awake set "$2" >/dev/null 2>&1; then
+            if /usr/bin/sudo -n -- /usr/bin/omamobile-usb-awake set "$2"; then exit 0; fi
+        fi
+        exec /usr/bin/pkexec --disable-internal-agent /usr/bin/omamobile-usb-awake set "$2"
+        ;;
+    *) echo 'Usage: omamobile-power-settings [--available | --set on|off]' >&2; exit 2 ;;
+esac
