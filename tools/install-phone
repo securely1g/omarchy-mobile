@@ -1131,7 +1131,7 @@ for p in $BOOT_IMAGES; do
 done
 
 if [[ -n $prepared_stage ]]; then
-  userdata_size=$(sed -nE 's/^partition-size:userdata:[ ]*(0x[0-9a-fA-F]{1,12})$/\1/p' <<<"$vars" | head -1)
+  userdata_size=$(sed -nE 's/^partition-size:userdata:[ ]*(0x[0-9a-fA-F]{1,12})$/\1/p' <<<"$vars" | sed -n 1p)
   [[ -n $userdata_size ]] || die "prepared installation requires the handset's userdata partition size"
   (( $(stat -c %s "$prepared_stage/root.img") <= userdata_size )) || die "prepared root exceeds userdata capacity"
 fi

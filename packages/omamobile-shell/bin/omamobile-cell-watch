@@ -18,6 +18,10 @@ texts keep up with mobile data off. Elsewhere it is state "connected".
 strength: 0-100 when the modem reports a recent signal quality, else -1.
 tech: "5G", "LTE", "H+", "H", "3G", "E", "G", "2G" or "".
 
+With --tile, print the Quick Settings signal and technology once. Exit
+unsuccessfully when the modem is absent or off so the tile can show the
+device's existing reason for a disabled modem.
+
 It names no operator, number, IMEI or SIM. It exits when stdout closes.
 """
 
@@ -112,6 +116,16 @@ def main(argv):
             if MODEM in ifaces:
                 return dict(ifaces[MODEM]), dict(ifaces.get(MODEM3GPP, {}))
         return None, None
+
+    if "--tile" in argv:
+        report = describe(*first_modem())
+        if not report["modem"] or report["state"] == "off":
+            return 1
+        registered = report["state"] in ("registered", "connected")
+        strength = max(0, report["strength"]) if registered else -1
+        print("data_signal=%d" % strength)
+        print("data_status=%s" % (report["tech"] if registered else "No signal"))
+        return 0
 
     unit_path = [None]
 
