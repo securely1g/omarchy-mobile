@@ -33,7 +33,7 @@ done
 pass "install stages the tools, stand-ins, series and hook"
 
 hook=libalpm/95-omamobile-omarchy-patches.hook
-for want in 'Operation = Install' 'Operation = Upgrade' 'Target = omarchy' 'Target = omarchy-dev' \
+for want in 'Operation = Install' 'Operation = Upgrade' 'Target = omarchy' 'Target = omarchy-dev' 'Target = omarchy-settings' \
             'Target = omamobile-omarchy' 'When = PostTransaction' 'Exec = /usr/bin/omamobile-omarchy-patches apply --hook'; do
   grep -qxF "$want" "$hook" || fail "hook: $want"
 done

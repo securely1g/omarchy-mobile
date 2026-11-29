@@ -71,7 +71,8 @@ STATE_DIR = "var/lib/omamobile/omarchy-patches"
 LOG = "var/log/omamobile/omarchy-patches.log"
 LOCAL_DB = "var/lib/pacman/local"
 PKG_CACHE = "var/cache/pacman/pkg"
-PACKAGES = ("omarchy", "omarchy-dev")
+CORE_PACKAGES = ("omarchy", "omarchy-dev")
+PACKAGES = (*CORE_PACKAGES, "omarchy-settings")
 PATCH = os.environ.get("OMAMOBILE_PATCH", "patch")
 TOOL_VERSION = "1"
 
@@ -216,7 +217,9 @@ def installed_omarchy(root):
                 info[lines[0].strip("%")] = lines[1]
         if info.get("NAME") in PACKAGES:
             found.append((info["NAME"], info.get("VERSION", "?"), os.path.join(db, entry)))
-    return found
+    # The split settings package owns the Setup menu on 4.5; it may also
+    # remain installed on a system where the core package was removed.
+    return found if any(name in CORE_PACKAGES for name, _, _ in found) else []
 
 
 def package_files(packages):
@@ -508,7 +511,7 @@ def default_series(root, packages):
     to the currently running old package. Explicit --series remains the
     offline prospective rehearsal interface.
     """
-    families = {v.rsplit("-", 1)[0] for _n, v, _p in packages}
+    families = {v.rsplit("-", 1)[0] for name, v, _p in packages if name in CORE_PACKAGES}
     if families == {"4.0.6"}:
         return os.path.join(root, "usr/share/omamobile/omarchy/legacy-4.0.6")
     if families == {"4.5.0"}:
