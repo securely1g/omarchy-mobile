@@ -152,21 +152,30 @@ GLib.MainLoop().run()
         dbus.SessionBus().get_object("org.freedesktop.ModemManager1", "/org/freedesktop/ModemManager1").Do(
             what, dbus_interface="org.test.Control")
 
+    def tile():
+        result = subprocess.run([sys.executable, TOOL, "--session", "--tile"],
+                                capture_output=True, text=True, timeout=3)
+        return result.returncode, result.stdout.splitlines()
+
     watcher = start_watcher(600)
     try:
         check("on a bus: starts with no modem", until(lambda v: v["state"] == "none") is not None)
+        check("tile: no modem leaves the disabled reason to Quick Settings", tile() == (1, []))
         mm = start_mm()
         try:
             check("on a bus: a modem with no SIM", until(lambda v: v["state"] == "no-sim") is not None)
             do("search")
             check("on a bus: searching", until(lambda v: v["state"] == "searching") is not None)
+            check("tile: no signal while searching", tile() == (0, ["data_signal=-1", "data_status=No signal"]))
             do("lte")
             v = until(lambda v: v["state"] == "registered")
             check("on a bus: registered on LTE, strength unknown", v is not None and v["tech"] == "LTE" and v["strength"] == -1, v)
+            check("tile: LTE without a recent reading", tile() == (0, ["data_signal=0", "data_status=LTE"]))
             do("signal")
             check("on a bus: a signal reading", until(lambda v: v["strength"] == 64) is not None)
             do("data")
             check("on a bus: mobile data", until(lambda v: v["state"] == "connected") is not None)
+            check("tile: connected LTE", tile() == (0, ["data_signal=64", "data_status=LTE"]))
             do("remove")
             check("on a bus: the modem goes away", until(lambda v: v["state"] == "none") is not None)
         finally:
