@@ -153,8 +153,18 @@ GLib.MainLoop().run()
             what, dbus_interface="org.test.Control")
 
     def tile():
-        result = subprocess.run([sys.executable, TOOL, "--session", "--tile"],
-                                capture_output=True, text=True, timeout=3)
+        # One synchronous read must work without loading the watcher's GLib
+        # bindings. Importing them took seconds on an emulated ARM phone.
+        probe = """
+import runpy, sys
+sys.modules["dbus.mainloop.glib"] = None
+sys.modules["gi"] = None
+sys.argv = sys.argv[1:]
+runpy.run_path(sys.argv[0], run_name="__main__")
+"""
+        result = subprocess.run([sys.executable, "-c", probe, TOOL, "--session", "--tile"],
+                                capture_output=True, text=True, timeout=8)
+        assert not result.stderr, result.stderr
         return result.returncode, result.stdout.splitlines()
 
     watcher = start_watcher(600)
