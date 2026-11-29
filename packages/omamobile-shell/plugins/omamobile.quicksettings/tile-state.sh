@@ -110,14 +110,17 @@ else
   echo "dictation=none"
 fi
 
-# data: the daemon's public state is world-readable; the bearer service's
-# state is what "data on|off" switches.
+# The bearer unit is what "data on|off" switches. An IMS-only connection
+# can keep the modem registered even with the internet bearer off.
+data_enabled() {
+  if t systemctl is-active --quiet omamobile-sit-data.service; then echo "data=on"; else echo "data=off"; fi
+}
 # The status names the operator only by name: sitd's "operator" falls back
 # to the numeric network code, which reads as noise, so a bare code is left
 # out and the technology stands alone.
 state=${OMAMOBILE_SIT_STATE:-/run/omamobile-sit/state.json}
 if have omamobile-sit && [ -r "$state" ] && have python3; then
-  if systemctl is-active --quiet omamobile-sit-data.service 2>/dev/null; then echo "data=on"; else echo "data=off"; fi
+  data_enabled
   python3 -I -c '
 import json, sys
 try:
@@ -141,6 +144,11 @@ if name.replace(" ", "").isdigit():
 words = [w for w in (name, str(m.get("tech") or "").strip()) if w]
 print("data_status=" + " ".join(words))
 ' "$state"
+elif have omamobile-sit && radio=$(t omamobile-cell-watch --tile); then
+  # The modem daemon can restrict its runtime directory to administrators.
+  # The status bar reads the public ModemManager API as the desktop user.
+  data_enabled
+  printf '%s\n' "$radio"
 else
   echo "data=none"
   refused=${OMAMOBILE_MODEM_REFUSED:-/run/omamobile/modem-refused}

@@ -168,6 +168,25 @@ out=$(no_modem)
 rm -f "$tmp/state/refused"
 pass "tile-state.sh shows why the modem didn't start when there is no modem"
 
+# With private sitd state, read signal and technology through the status
+# bar's public interface. The bearer unit still decides the toggle.
+stub omamobile-cell-watch '[ "$1" = --tile ] || exit 1; cat '"$tmp"'/state/radio'
+printf 'data_signal=38\ndata_status=LTE\n' >"$tmp/state/radio"
+out=$(no_modem)
+expect "$out" "data=off" "a registered modem with only IMS keeps mobile data off"
+expect "$out" "data_signal=38" "the public API supplies signal strength"
+stub systemctl '[ "$*" = "is-active --quiet omamobile-sit-data.service" ]'
+out=$(no_modem)
+expect "$out" "data=on" "the active internet bearer enables mobile data"
+expect "$out" "data_status=LTE" "the public technology replaces the missing state file"
+out=$(sit_state '{"modem":{"state":"registered","tech":"5G","operator_name":"Example"}}')
+expect "$out" "data_status=Example 5G" "readable sitd state keeps its operator label"
+stub omamobile-cell-watch 'exit 1'
+out=$(no_modem)
+expect "$out" "data=none" "an absent modem stays unavailable even with a stale active unit"
+rm -f "$fake/omamobile-cell-watch" "$fake/systemctl"
+pass "mobile data can read signal from the public modem API"
+
 # Dictation: voxtype is an optional install, so no voxtype is "none", a
 # stopped user service "down" (whatever its stale state file says), and the
 # daemon's own state file otherwise.
