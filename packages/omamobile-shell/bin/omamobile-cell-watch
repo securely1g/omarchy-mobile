@@ -96,13 +96,14 @@ def describe(modem, gpp):
 
 def main(argv):
     import dbus
-    import dbus.mainloop.glib
-    from gi.repository import GLib
 
-    dbus.mainloop.glib.DBusGMainLoop(set_as_default=True)
+    tile = "--tile" in argv
+    if not tile:
+        from dbus.mainloop.glib import DBusGMainLoop
+        from gi.repository import GLib
+
+        DBusGMainLoop(set_as_default=True)
     bus = dbus.SessionBus() if "--session" in argv else dbus.SystemBus()
-    loop = GLib.MainLoop()
-    last = [None]
 
     def first_modem():
         if not bus.name_has_owner(MM):
@@ -117,7 +118,7 @@ def main(argv):
                 return dict(ifaces[MODEM]), dict(ifaces.get(MODEM3GPP, {}))
         return None, None
 
-    if "--tile" in argv:
+    if tile:
         report = describe(*first_modem())
         if not report["modem"] or report["state"] == "off":
             return 1
@@ -127,6 +128,8 @@ def main(argv):
         print("data_status=%s" % (report["tech"] if registered else "No signal"))
         return 0
 
+    loop = GLib.MainLoop()
+    last = [None]
     unit_path = [None]
 
     def data_unit_active():
