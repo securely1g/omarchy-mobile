@@ -266,6 +266,15 @@ The same Alpine-based initramfs, with release differences:
 
 `omamobile-omarchy` (in every image built from 2026-10-13 on, and a dependency of `omamobile-shell`, so `omarchy update` brings it to older phones) owns both halves; the details are in the headers of its `bin/omamobile-update` and `bin/omamobile-omarchy-patches`.
 
+#### Patch numbering in the HomeNet Mobile fork
+
+Keep the filenames and numbers of patches imported from upstream Omarchy Mobile.
+For changes this fork adds to the desktop Omarchy patch series, use
+`90001-<description>.patch`, then `90002`, `90003` and so on. Check the target
+branch and open PRs for numbers already assigned before choosing the next one.
+The patch runner sorts filenames, so the fork patches apply after the upstream
+series. The first is [90001, USB power settings](../packages/omamobile-omarchy/patches/90001-menu-usb-power-settings.patch).
+
 **The patches survive upgrades.** Two series families ship in the package, selected by the installed Omarchy version: `packages/omamobile-omarchy/patches/` for 4.5 (`patches/omarchy` links only to it), and `packages/omamobile-omarchy/legacy-4.0.6/` for a phone still on 4.0.6, until its next update. Fixes go in `patches/`. Its pacman hook (`95-omamobile-omarchy-patches.hook`, PostTransaction on `omarchy`, `omarchy-dev` and itself) re-applies it after every transaction that replaces Omarchy's files, and `rootfs/build-inside` runs the same tool, so image builds and upgrades take one code path. Every run starts from Omarchy's own files (checked against the package's mtree), applies the series in a scratch tree with `--fuzz=0`, verifies it by reversing it back to Omarchy's files, and only then swaps the files in. A patch whose reverse applies is already in Omarchy (a backport that landed): it is skipped and reported, and should be dropped from the series. Any other failure leaves Omarchy's files exactly as shipped, logs to `/var/log/omamobile/omarchy-patches.log` and notifies the user (the lock's PIN pad may be missing until a fixed series ships). A file that matches neither Omarchy's copy nor the last patched one was changed by something else and is never overwritten.
 
 **The update takes the phone's path.** Patch 0012 hands `omarchy update` to `omamobile-update`, which runs Omarchy's own `omarchy-update -y` unchanged, with stand-ins first on `PATH` for the steps that don't belong on a phone. Step by step:

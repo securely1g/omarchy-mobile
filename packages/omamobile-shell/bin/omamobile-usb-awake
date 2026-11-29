@@ -1,0 +1,27 @@
+#!/bin/bash
+# SPDX-License-Identifier: MIT
+# Absence of the administrator's override preserves the default on upgrades.
+set -eu
+dir=/etc/omamobile
+disabled=$dir/usb-keep-awake.disabled
+
+if [[ $# == 1 && $1 == get ]]; then
+  if [[ -e $disabled ]]; then echo off; else echo on; fi
+  exit 0
+fi
+if [[ $# != 2 || $1 != set || ( $2 != on && $2 != off ) ]]; then
+  echo "Usage: omamobile-usb-awake get | set on|off" >&2
+  exit 2
+fi
+if (( EUID != 0 )); then
+  echo "An administrator must change this setting." >&2
+  exit 1
+fi
+case $2 in
+  on) rm -f -- "$disabled" ;;
+  off)
+    umask 022
+    mkdir -p -- "$dir"
+    touch -- "$disabled"
+    ;;
+esac

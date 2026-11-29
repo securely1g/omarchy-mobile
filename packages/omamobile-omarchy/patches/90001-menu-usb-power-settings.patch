@@ -1,0 +1,8 @@
+# Add the USB sleep preference inside the ordinary phone Settings gear.
+# The launcher checks the managed policy before showing the row or page.
+--- a/default/omarchy/omarchy-menu.jsonc
++++ b/default/omarchy/omarchy-menu.jsonc
+@@ -181,2 +181,3 @@
+   // Setup
++  "setup.usb-power": {"icon":"󰒲","label":"Power & sleep","when":"/usr/bin/omamobile-power-settings --available","action":"/usr/bin/omamobile-power-settings"},
+   "setup.monitors": {"icon":"󰍹","label":"Monitors","action":"omarchy-launch-config-editor \"$HOME/.config/hypr/monitors.lua\""},
