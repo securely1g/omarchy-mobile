@@ -1,0 +1,22 @@
+--- a/bin/omarchy-refresh-applications
++++ b/bin/omarchy-refresh-applications
+@@ -6,6 +6,16 @@
+ mkdir -p ~/.local/share/applications
+-cp "$OMARCHY_PATH"/applications/*.desktop ~/.local/share/applications/
++# Managed images supply root-owned refresh entries generated from their allowlist.
++managed=/usr/share/omamobile/managed-launchers/refresh
++if [[ -d $managed || -e /etc/omamobile/image-profile.json ]]; then
++  [[ -d $managed ]] || exit 1
++  for entry in "$managed"/*.desktop; do
++    [[ -f $entry ]] || continue
++    cp --remove-destination -- "$entry" ~/.local/share/applications/ || exit 1
++  done
++else
++  cp "$OMARCHY_PATH"/applications/*.desktop ~/.local/share/applications/
+ 
+-if omarchy-cmd-present alacritty; then
+-  cp "$OMARCHY_PATH/default/alacritty/Alacritty.desktop" ~/.local/share/applications/
++  if omarchy-cmd-present alacritty; then
++    cp "$OMARCHY_PATH/default/alacritty/Alacritty.desktop" ~/.local/share/applications/
++  fi
+ fi
