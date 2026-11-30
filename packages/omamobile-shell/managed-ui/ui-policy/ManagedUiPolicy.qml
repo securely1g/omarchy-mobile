@@ -22,9 +22,38 @@ QtObject {
     if (applicationAllowlistActive) return applicationFile(id) !== ""
     return !locked || Policy.allowsApplication(id)
   }
-  function allowsPlugin(id, manifest) { return !locked || Policy.allowsPlugin(id, manifest) }
-  function allowsSurface(id, payload) { return !locked || Policy.allowsSurface(id, payload) }
-  function allowsCall(id, method) { return !locked || Policy.allowsCall(id, method) }
+  function actionMode(group, action) { return Policy.actionMode(snapshot, group, action) }
+  function allowsEquivalentTileAction(id, action) { return Policy.allowsEquivalentTileAction(snapshot, id, action) }
+  readonly property string networkDetails: Policy.actionMode(snapshot, "mobileData", "details")
+  readonly property string mobileDataToggle: Policy.actionMode(snapshot, "mobileData", "toggle")
+  function allowsPlugin(id, manifest) {
+    if (locked && id === "omamobile.mobilenetwork")
+      return networkDetails === "allow" && !!manifest &&
+        String(manifest.__sourceDir || "").replace(/\/$/, "") === "/usr/share/omamobile/shell/plugins/omamobile.mobilenetwork"
+    return !locked || Policy.allowsPlugin(id, manifest)
+  }
+  function allowsSurface(id, payload) {
+    if (id === "omarchy.clipboard" && !allowsEquivalentTileAction("clipboard", "toggle")) return false
+    if (id === "omamobile.voice" && !allowsEquivalentTileAction("dictation", "toggle")) {
+      var voicePage
+      try { voicePage = JSON.parse(payload || "{}").page } catch (error) { return false }
+      if (voicePage !== "settings") return false
+    }
+    if (locked && id === "omamobile.mobilenetwork") return networkDetails === "allow"
+    if (locked && id === "omamobile.quicksettings") {
+      var page
+      try { page = JSON.parse(payload || "{}").page } catch (error) { return false }
+      if (page === "wifi" || page === "bluetooth") return actionMode(page, "details") === "allow"
+    }
+    return !locked || Policy.allowsSurface(id, payload)
+  }
+  function allowsCall(id, method) {
+    if (id === "omarchy.clipboard" && ["open", "toggle"].indexOf(method) >= 0
+        && !allowsEquivalentTileAction("clipboard", "toggle")) return false
+    if (id === "omamobile.keyboard" && ["showKeyboard", "hideKeyboard", "toggleKeyboard", "setVisible"].indexOf(method) >= 0
+        && !allowsEquivalentTileAction("keyboard", "toggle")) return false
+    return !locked || Policy.allowsCall(id, method)
+  }
 
   property FileView document: FileView {
     path: policy.policyPath

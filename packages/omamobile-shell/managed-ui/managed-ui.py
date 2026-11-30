@@ -21,7 +21,13 @@ CORE = 'usr/share/omarchy/shell/'
 PLUGINS = 'usr/share/omamobile/shell/plugins/'
 SHARED = 'usr/share/omamobile/managed-ui/'
 MAX_BUNDLE = 16 * 1024 * 1024
+MAX_POLICY = 65536
 NOVEMBER_BASELINE = 'Omarchy 4.5.0 / mobile shell 0.2.132'
+QUICK_SETTINGS = 'omamobile.quicksettings'
+TILE_IDS = frozenset('wifi bluetooth mobile-data airplane hotspot dnd torch rotation-lock '
+                     'location nfc battery-saver dark-theme night-light stay-awake mic screenshot '
+                     'screen-record fingerprint keyboard clipboard dictation'.split())
+DETAIL_TILES = {'wifi', 'bluetooth', 'mobile-data', 'hotspot', 'dark-theme', 'dictation'}
 
 
 def require(condition, message):
@@ -33,19 +39,66 @@ def digest(data):
     return hashlib.sha256(data).hexdigest()
 
 
-def valid_ui_policy(policy):
-    if (type(policy) is not dict or type(policy.get('version')) is not int
-            or policy['version'] != 1 or type(policy.get('locked')) is not bool):
+def valid_quick_settings(section):
+    if type(section) is not dict or section.keys() - {'tiles', 'mobileData'}:
         return False
-    if set(policy) == {'version', 'locked'}:
-        return True
-    if set(policy) != {'version', 'locked', 'allowedDesktopIds'}:
+    tiles = section.get('tiles', {})
+    if type(tiles) is not dict or tiles.keys() - TILE_IDS:
         return False
-    desktop_ids = policy['allowedDesktopIds']
+    if 'mobileData' in section:
+        if 'mobile-data' in tiles:
+            return False
+        tiles = {**tiles, 'mobile-data': section['mobileData']}
+    for tile_id, actions in tiles.items():
+        allowed_actions = {'toggle', 'details'} if tile_id in DETAIL_TILES else {'toggle'}
+        if (type(actions) is not dict or actions.keys() - allowed_actions
+                or any(mode not in ('allow', 'block', 'hide') for mode in actions.values())):
+            return False
+    return True
+
+
+def valid_desktop_ids(desktop_ids):
     return (type(desktop_ids) is list and 1 <= len(desktop_ids) <= 32
             and all(type(item) is str and re.fullmatch(r'[A-Za-z0-9_-][A-Za-z0-9_.-]*\.desktop', item)
                     and len(item) <= 128 for item in desktop_ids)
             and len(set(desktop_ids)) == len(desktop_ids))
+
+
+def valid_ui_policy(policy):
+    if (type(policy) is not dict or type(policy.get('version')) is not int
+            or policy['version'] != 1 or type(policy.get('locked')) is not bool):
+        return False
+    if policy.keys() - {'version', 'locked', 'allowedDesktopIds', QUICK_SETTINGS}:
+        return False
+    if QUICK_SETTINGS in policy and not valid_quick_settings(policy[QUICK_SETTINGS]):
+        return False
+    return 'allowedDesktopIds' not in policy or valid_desktop_ids(policy['allowedDesktopIds'])
+
+
+def parse_ui_policy(data):
+    require(len(data) <= MAX_POLICY, 'Managed UI policy is too large')
+    policy = json.loads(data.decode('utf-8'))
+    require(valid_ui_policy(policy), 'Invalid managed UI policy')
+    return policy
+
+
+def read_ui_policy(path):
+    with path.open('rb') as stream:
+        return parse_ui_policy(stream.read(MAX_POLICY + 1))
+
+
+def bundle_policy(baseline, policy_path, desktop_ids):
+    policy = read_ui_policy(policy_path) if policy_path is not None else {'version': 1, 'locked': True}
+    require(policy['locked'], 'Bundle must start with a locked policy')
+    if desktop_ids is not None:
+        require(valid_desktop_ids(desktop_ids), 'Invalid managed UI policy')
+        if 'allowedDesktopIds' in policy:
+            require(set(policy['allowedDesktopIds']) == set(desktop_ids), 'Conflicting managed desktop allowlists')
+        else:
+            policy['allowedDesktopIds'] = desktop_ids
+    if 'allowedDesktopIds' in policy:
+        require(baseline == NOVEMBER_BASELINE, 'A desktop allowlist requires the November overlay')
+    return policy
 
 
 def allowed_path(value):
@@ -163,14 +216,10 @@ def build(args, *, image_desktop_ids=None):
     hashes = {logical: digest(data) for logical, data in originals.items()}
     baseline, patches = select_baseline(patch_root, hashes)
     paths = sorted(patch_paths(patches))
-    policy = {'version': 1, 'locked': True}
     desktop_ids = getattr(args, 'allowed_desktop_ids', None)
     if image_desktop_ids is not None and baseline == NOVEMBER_BASELINE:
         desktop_ids = image_desktop_ids
-    if desktop_ids is not None:
-        require(baseline == NOVEMBER_BASELINE, 'A desktop allowlist requires the November overlay')
-        policy['allowedDesktopIds'] = desktop_ids
-    require(valid_ui_policy(policy), 'Invalid managed UI policy')
+    policy = bundle_policy(baseline, getattr(args, 'policy', None), desktop_ids)
     entries = []
     with tempfile.TemporaryDirectory(prefix='parent-ui-build-') as work:
         stage = Path(work)
@@ -296,8 +345,10 @@ def install(args):
         target = target_path(item['path'], root)
         trusted(target, missing=True)
         if target == POLICY:
-            policy = json.loads(base64.b64decode(item['data'], validate=True))
-            require(valid_ui_policy(policy) and policy['locked'], 'Bundle must start with a locked policy')
+            policy = parse_ui_policy(base64.b64decode(item['data'], validate=True))
+            require(policy['locked'], 'Bundle must start with a locked policy')
+            require('allowedDesktopIds' not in policy or bundle.get('baseline') == NOVEMBER_BASELINE,
+                    'A desktop allowlist requires the November overlay')
             for desktop_id in policy.get('allowedDesktopIds', []):
                 path = Path('/usr/share/applications') / desktop_id
                 trusted(path)
@@ -358,8 +409,12 @@ def status():
         trusted(target)
         if not item['dynamic_policy'] and digest(target.read_bytes()) != item['after_sha256']:
             changed.append(str(target))
-    policy = json.loads(POLICY.read_text())
-    valid = valid_ui_policy(policy)
+    try:
+        policy = read_ui_policy(POLICY)
+        valid = True
+    except (ValueError, RuntimeError):
+        policy = {}
+        valid = False
     result = {'installed': True, 'source_files_match': not changed, 'changed_files': changed, 'policy_valid': valid, 'locked': policy.get('locked', True) if valid else True, 'backup': record['backup']}
     print(json.dumps(result))
     require(not changed and valid, 'Managed UI integrity check failed')
@@ -395,6 +450,7 @@ def main(*, test_root=None):
     command = commands.add_parser('build')
     command.add_argument('--baseline', type=Path, required=True)
     command.add_argument('--output', type=Path, required=True)
+    command.add_argument('--policy', type=Path, help='Initial locked parent-ui-policy.json to include in the overlay')
     command.add_argument('--allow-desktop-id', dest='allowed_desktop_ids', action='append',
                          help='Restrict managed launches to these /usr/share/applications entries (repeatable)')
     command = commands.add_parser('install')
