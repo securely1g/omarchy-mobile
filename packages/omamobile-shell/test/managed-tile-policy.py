@@ -38,18 +38,16 @@ class ManagedTilePolicyTests(unittest.TestCase):
         return self.policy
 
     def test_existing_build_and_policies(self):
-        for baseline in (OLD, NOVEMBER):
-            self.assertEqual(UI.bundle_policy(baseline, None, None), BASE)
-            self.assertEqual(UI.bundle_policy(baseline, self.write(BASE), None), BASE)
+        self.assertEqual(UI.bundle_policy(NOVEMBER, None, None), BASE)
+        self.assertEqual(UI.bundle_policy(NOVEMBER, self.write(BASE), None), BASE)
         expected = {**BASE, 'allowedDesktopIds': APPS}
         self.assertEqual(UI.bundle_policy(NOVEMBER, None, APPS), expected)
         self.assertEqual(UI.bundle_policy(NOVEMBER, self.write(expected), None), expected)
 
-    def test_new_keys_preserved_on_both_baselines(self):
+    def test_tile_rules_preserved(self):
         policy = with_tiles({'mobile-data': {'toggle': 'allow', 'details': 'block'},
                              'bluetooth': {'toggle': 'hide'}, 'torch': {'toggle': 'allow'}})
-        for baseline in (OLD, NOVEMBER):
-            self.assertEqual(UI.bundle_policy(baseline, self.write(policy), None), policy)
+        self.assertEqual(UI.bundle_policy(NOVEMBER, self.write(policy), None), policy)
         self.assertEqual(UI.bundle_policy(NOVEMBER, self.policy, APPS), {**policy, 'allowedDesktopIds': APPS})
 
     def test_desktop_policy_composition_preserves_deployment_allowlist(self):
@@ -58,9 +56,24 @@ class ManagedTilePolicyTests(unittest.TestCase):
         self.assertEqual(UI.bundle_policy(NOVEMBER, self.policy, list(reversed(APPS))), policy)
         with self.assertRaisesRegex(RuntimeError, 'Conflicting'):
             UI.bundle_policy(NOVEMBER, self.policy, ['Other.desktop'])
-        for argument in (None, APPS):
-            with self.assertRaisesRegex(RuntimeError, 'November overlay'):
-                UI.bundle_policy(OLD, self.policy, argument)
+
+    def test_build_requires_the_qualified_shell_files(self):
+        patches = MANAGED / 'ui-patches'
+        files = json.loads((patches / 'qualified-baseline.json').read_text())['files']
+        self.assertEqual(UI.select_baseline(patches, files)[0], NOVEMBER)
+        background = UI.CORE + 'plugins/background/Background.qml'
+        # The original Background.qml from the retired 4.0.6 / 0.2.107 image.
+        legacy_hash = 'e4a1b52cebd9c85715d817de3156d7923014958da02253b6d2c4a9b32eb97d40'
+        for hashes in ({**files, background: legacy_hash},
+                       {path: digest for path, digest in files.items() if path != background}):
+            with self.assertRaisesRegex(RuntimeError, 'qualified'):
+                UI.select_baseline(patches, hashes)
+
+    def test_old_prebuilt_bundle_is_rejected_even_without_an_allowlist(self):
+        entry = UI.entry(UI.POLICY.relative_to('/').as_posix(), json.dumps(BASE).encode(), None, 0o644)
+        bundle = self.write({'version': 1, 'baseline': OLD, 'files': [entry]})
+        with self.assertRaisesRegex(RuntimeError, 'Unsupported managed UI baseline'):
+            UI.read_bundle(bundle)
 
     def test_installed_policy_can_be_unlocked_but_a_bundle_starts_locked(self):
         policy = {**with_tiles({'torch': {'toggle': 'allow'}}), 'locked': False}

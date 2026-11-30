@@ -2,11 +2,10 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import vm from 'node:vm'
-import { source as read, loadPolicy, method, baseline } from './bundle.mjs'
+import { source as read, loadPolicy, method } from './bundle.mjs'
 
 // Bind the actual service methods to inert process records. The tests can
 // inspect commands without starting any host process.
-const legacy = baseline === 'Omarchy 4.0.6 / mobile shell 0.2.107'
 const resolver = loadPolicy(read('omamobile/managed-ui/Policy.js'))
 const adapter = read('omamobile/managed-ui/ManagedUiPolicy.qml')
 const plugin = name => read('omarchy/shell/plugins/' + name + '/Service.qml')
@@ -29,14 +28,14 @@ function makeService(tile, setting) {
   context.service = context
   setPolicy(context, tile, setting)
   const source = sources[tile]
-  const ipcSource = source.slice(source.search(/^  (?:ShellIpc|IpcHandler) \{/m))
+  const ipcSource = source.slice(source.search(/^  ShellIpc \{/m))
   const serviceMethods = {
-    dnd: legacy ? ['setDoNotDisturb', 'dndState'] : ['setDoNotDisturb', 'saveQuiet'],
+    dnd: ['setDoNotDisturb', 'saveQuiet'],
     'stay-awake': ['applyStayAwake', 'setIdleEnabled', 'persistStayAwake', 'refreshStayAwakeState'],
     'night-light': ['applyTemperature', 'setNightlight', 'toggle', 'runApply', 'refresh']
   }[tile]
   for (const name of serviceMethods) {
-    vm.runInContext(method(source, name, name === 'dndState' ? '    ' : '  '), context)
+    vm.runInContext(method(source, name), context)
   }
   function ipc(name, ...args) {
     return vm.runInContext('(' + method(ipcSource, name, '    ') + ')', context)(...args)
@@ -56,12 +55,7 @@ function makeService(tile, setting) {
 function dnd(setting) {
   const service = makeService('dnd', setting)
   const saved = []
-  if (legacy) {
-    service.c.persisted = { doNotDisturb: false }
-    Object.defineProperty(service.c, 'doNotDisturb', { get() { return service.c.persisted.doNotDisturb } })
-  } else {
-    Object.assign(service.c, { doNotDisturb: false, saveSoon: key => saved.push(key) })
-  }
+  Object.assign(service.c, { doNotDisturb: false, saveSoon: key => saved.push(key) })
   return { ...service, saved }
 }
 
@@ -95,8 +89,7 @@ for (const setting of ['allow', 'legacy', 'block', 'hide', 'invalid']) {
     assert.equal(ipc('toggleDnd'), permitted ? 'off' : 'managed')
     assert.equal(c.setDoNotDisturb(false), permitted ? 'off' : 'managed')
     assert.equal(c.doNotDisturb, false)
-    if (legacy) assert.equal(c.persisted.doNotDisturb, false)
-    else assert.deepEqual(saved, permitted ? ['quiet', 'quiet'] : [])
+    assert.deepEqual(saved, permitted ? ['quiet', 'quiet'] : [])
   })
   test('Stay Awake enable, disable, toggle and marker writer under ' + setting, () => {
     const { c, ipc } = idle(setting)
@@ -157,7 +150,7 @@ for (const setting of ['allow', 'block']) {
     if (setting === 'allow') {
       const daylight = c.applyProcess.command.at(-1)
       assert.match(daylight, /temperature 6500/)
-      if (!legacy) assert.match(daylight, /identity/)
+      assert.match(daylight, /identity/)
     }
   })
 }

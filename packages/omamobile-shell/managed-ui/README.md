@@ -6,11 +6,11 @@ The regular shell package installs the ordinary Mobile plugins. A managed
 image or administrator installs the separately prepared overlay to activate
 the policy reader and checks in the shell and Mobile plugins.
 
-The patch sets target Omarchy 4.0.6 with Mobile Shell 0.2.107 and Omarchy 4.5.0
-with Mobile Shell 0.2.132. This includes Mobile Home and widget hosts, Quick
+The patches in `ui-patches/` target Omarchy 4.5.0 with Mobile Shell 0.2.132.
+They cover Mobile Home and widget hosts, Quick
 Settings, Launcher, Voice, and the shared Omarchy shell, plugin registry, app
-library, background, and notifications. Bundle creation selects the exact
-recorded original-file hashes and applies patches in a private staging tree.
+library, background, and notifications. The builder checks the original files
+against `ui-patches/qualified-baseline.json` before applying the patches.
 
 From the Mobile checkout, build from a captured baseline tree containing the
 original `usr/share` paths.
@@ -23,7 +23,7 @@ python3 packages/omamobile-shell/managed-ui/managed-ui.py build \
 ### Parent policy
 
 Pass `--policy /path/to/parent-ui-policy.json` to include an initial policy
-in the bundle. Both qualified baselines read the root-owned policy at
+in the bundle. The shell reads the root-owned policy at
 `/etc/omamobile/parent-ui-policy.json`. A bundle starts with `locked: true`.
 The shell watches the installed file for changes. Setting `locked` to
 `false` restores the ordinary shell controls and the user's tile layout.
@@ -64,14 +64,13 @@ another part of the shell. Existing policies containing only `version` and
 `locked` keep those defaults. The earlier `omamobile.quicksettings.mobileData`
 spelling is also accepted as an alternative to `tiles["mobile-data"]`.
 
-On the November baseline, the same file can also contain `allowedDesktopIds`,
+The same file can also contain `allowedDesktopIds`,
 or the builder can take one `--allow-desktop-id` per application. An image
 builder can supply its existing desktop allowlist along with a tile-only policy.
 A policy that supplies a conflicting allowlist is rejected during the build.
 
 To run the policy and native handler regressions against a generated bundle,
-use the package's tests from the Mobile checkout. Repeat with the other
-baseline's bundle when changing both patch sets.
+use the package's tests from the Mobile checkout.
 
 ```sh
 OMAMOBILE_MANAGED_UI_BUNDLE=/path/to/managed-ui.json \

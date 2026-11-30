@@ -23,6 +23,7 @@ SHARED = 'usr/share/omamobile/managed-ui/'
 MAX_BUNDLE = 16 * 1024 * 1024
 MAX_POLICY = 65536
 NOVEMBER_BASELINE = 'Omarchy 4.5.0 / mobile shell 0.2.132'
+SUPPORTED_BASELINES = {NOVEMBER_BASELINE}
 QUICK_SETTINGS = 'omamobile.quicksettings'
 TILE_IDS = frozenset('wifi bluetooth mobile-data airplane hotspot dnd torch rotation-lock '
                      'location nfc battery-saver dark-theme night-light stay-awake mic screenshot '
@@ -88,6 +89,7 @@ def read_ui_policy(path):
 
 
 def bundle_policy(baseline, policy_path, desktop_ids):
+    require(baseline in SUPPORTED_BASELINES, 'Unsupported managed UI baseline')
     policy = read_ui_policy(policy_path) if policy_path is not None else {'version': 1, 'locked': True}
     require(policy['locked'], 'Bundle must start with a locked policy')
     if desktop_ids is not None:
@@ -96,8 +98,6 @@ def bundle_policy(baseline, policy_path, desktop_ids):
             require(set(policy['allowedDesktopIds']) == set(desktop_ids), 'Conflicting managed desktop allowlists')
         else:
             policy['allowedDesktopIds'] = desktop_ids
-    if 'allowedDesktopIds' in policy:
-        require(baseline == NOVEMBER_BASELINE, 'A desktop allowlist requires the November overlay')
     return policy
 
 
@@ -117,6 +117,8 @@ def read_bundle(path):
     require(len(data) <= MAX_BUNDLE, 'UI bundle is too large')
     value = json.loads(data)
     require(isinstance(value, dict) and type(value.get('version')) is int and value.get('version') == 1 and isinstance(value.get('files'), list), 'Invalid UI bundle')
+    require(isinstance(value.get('baseline'), str) and value['baseline'] in SUPPORTED_BASELINES,
+            'Unsupported managed UI baseline')
     require(1 <= len(value['files']) <= 64, 'Invalid UI bundle file count')
     seen = set()
     for item in value['files']:
@@ -180,24 +182,18 @@ def patch_paths(patches):
     return paths
 
 
-def baseline_records(patch_root):
-    return [(directory, json.loads((directory / 'qualified-baseline.json').read_text()))
-            for directory in (patch_root, patch_root / 'november-2026')]
+def baseline_record(patch_root):
+    return json.loads((patch_root / 'qualified-baseline.json').read_text())
 
 
 def select_baseline(patch_root, captured):
-    selected = []
-    for directory, record in baseline_records(patch_root):
-        patches = sorted(directory.glob('*.patch'))
-        if directory != patch_root:
-            patches.append(patch_root / 'drawer-inspection.patch')
-        require(patch_paths(patches) == set(record['files']),
-                'Qualified baseline does not match the native patch set')
-        if all(captured.get(path) == expected for path, expected in record['files'].items()):
-            label = f"Omarchy {record['omarchy_version']} / mobile shell {record['mobile_shell_version']}"
-            selected.append((label, patches))
-    require(len(selected) == 1, 'Original shell files do not match a single qualified baseline')
-    return selected[0]
+    record = baseline_record(patch_root)
+    patches = sorted(patch_root.glob('*.patch'))
+    require(patch_paths(patches) == set(record['files']),
+            'Qualified baseline does not match the native patch set')
+    require(all(captured.get(path) == expected for path, expected in record['files'].items()),
+            'Original shell files do not match a qualified Omarchy 4.5.0 baseline')
+    return NOVEMBER_BASELINE, patches
 
 
 def build(args, *, image_desktop_ids=None):
@@ -205,7 +201,7 @@ def build(args, *, image_desktop_ids=None):
     patch_root = here / 'ui-patches'
     output = args.output.resolve()
     require(not output.exists() and not output.is_symlink(), 'Bundle output already exists')
-    paths = sorted(set().union(*(record['files'] for _, record in baseline_records(patch_root))))
+    paths = sorted(baseline_record(patch_root)['files'])
     originals = {}
     for logical in paths:
         original = args.baseline / allowed_path(logical)
@@ -215,9 +211,8 @@ def build(args, *, image_desktop_ids=None):
         originals[logical] = original.read_bytes()
     hashes = {logical: digest(data) for logical, data in originals.items()}
     baseline, patches = select_baseline(patch_root, hashes)
-    paths = sorted(patch_paths(patches))
     desktop_ids = getattr(args, 'allowed_desktop_ids', None)
-    if image_desktop_ids is not None and baseline == NOVEMBER_BASELINE:
+    if image_desktop_ids is not None:
         desktop_ids = image_desktop_ids
     policy = bundle_policy(baseline, getattr(args, 'policy', None), desktop_ids)
     entries = []
@@ -267,8 +262,7 @@ AbortOnFail
 
 def capture(args):
     here = Path(__file__).resolve().parent
-    file_sets = [set(record['files']) for _, record in baseline_records(here / 'ui-patches')]
-    paths = sorted(set.union(*file_sets))
+    paths = sorted(baseline_record(here / 'ui-patches')['files'])
     for logical in paths:
         allowed_path(logical)
     require(not args.output.exists() and not args.output.is_symlink(), 'Capture output already exists')
@@ -283,7 +277,7 @@ def capture(args):
     command += [args.host, 'sudo -n python3 -']
     result = subprocess.run(command, input=remote, text=True, capture_output=True, check=True)
     records = json.loads(result.stdout)
-    require(set.intersection(*file_sets) <= set(records) <= set(paths), 'Incomplete vendor capture')
+    require(set(records) == set(paths), 'Incomplete vendor capture')
     args.output.mkdir(parents=True, mode=0o700)
     for logical, encoded in records.items():
         destination = args.output / logical
@@ -347,8 +341,6 @@ def install(args):
         if target == POLICY:
             policy = parse_ui_policy(base64.b64decode(item['data'], validate=True))
             require(policy['locked'], 'Bundle must start with a locked policy')
-            require('allowedDesktopIds' not in policy or bundle.get('baseline') == NOVEMBER_BASELINE,
-                    'A desktop allowlist requires the November overlay')
             for desktop_id in policy.get('allowedDesktopIds', []):
                 path = Path('/usr/share/applications') / desktop_id
                 trusted(path)

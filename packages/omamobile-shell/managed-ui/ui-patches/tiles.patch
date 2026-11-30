@@ -7,7 +7,7 @@
  import Quickshell
  import Quickshell.Io
  import Quickshell.Wayland
-@@ -29,6 +30,10 @@
+@@ -31,6 +32,10 @@
  // sheet, so the APN field stays above the on-screen keyboard.
  Item {
    id: root
@@ -18,7 +18,7 @@
 
    // Injected by the host.
    property var shell: null
-@@ -100,6 +105,13 @@
+@@ -109,6 +114,13 @@
    }
 
    function setData(on) {
@@ -32,8 +32,8 @@
      if (actionProc.running || !page.dataAvailable) return
      setOptimistic("data", on)
      actionProc.command = Model.dataArgv(on)
-@@ -320,10 +332,10 @@
-             // ---------- Switches
+@@ -368,10 +380,10 @@
+
              SettingRow {
                objectName: "setting-mobileData"
 -              visible: root.page.state === "ready"
@@ -56,7 +56,7 @@
    property bool powerPending: false
    property color foreground: Commons.Color.popups.text
 
-@@ -603,14 +605,16 @@
+@@ -605,14 +607,16 @@
          // ---------- The radio switch
          SwitchRow {
            id: powerRow
@@ -75,7 +75,7 @@
            onToggled: root.powerToggleRequested()
          }
 
-@@ -634,7 +638,7 @@
+@@ -636,7 +640,7 @@
          // ---------- Errors: the last failure, tap to dismiss
          BorderSurface {
            id: banner
@@ -84,7 +84,7 @@
              ? (root.failureAddress ? root.labelFor(root.failureAddress) + ": " : "") + root.failureText
              : (root.helperError && root.enabled ? root.helperError + ". Only simple pairing works." : "")
            visible: message !== ""
-@@ -663,6 +667,7 @@
+@@ -665,6 +669,7 @@
 
            MouseArea {
              anchors.fill: parent
@@ -126,7 +126,7 @@
 +    if (!actionAllowed(id, "details")) return "managed"
 +    var backend = backends[id]
 +    if (!backend || typeof backend.openDetails !== "function") return "unknown"
-+    if (!backend.available) return "unavailable"
++    if (!backend.available && !backend.detailsUnavailable) return "unavailable"
 +    if (id === "dark-theme" && !destinationAllowed("omarchy.image-picker", "{}")) return "managed"
 +    if (id === "dictation" && !destinationAllowed("omamobile.voice", '{"page":"settings"}')) return "managed"
 +    return backend.openDetails()
@@ -153,7 +153,7 @@
        // Let the host finish delivering this open before it hears a hide.
        Qt.callLater(root.dismiss)
        return
-@@ -110,6 +153,9 @@
+@@ -151,6 +194,9 @@
        expanded: expanded,
        editing: editing,
        parentManaged: parentManaged,
@@ -163,7 +163,7 @@
        tiles: layout,
        wifi: wifi.enabled,
        bluetooth: bluetooth.enabled,
-@@ -156,24 +202,28 @@
+@@ -197,24 +243,28 @@
    // `shell call omamobile.quicksettings openBluetooth ''`: the same as the
    // Bluetooth tile's chevron. `bluetoothPanel ''` returns its state as JSON.
    function openBluetooth() {
@@ -192,7 +192,7 @@
      return wifiPicker.snapshot()
    }
 
-@@ -181,10 +231,12 @@
+@@ -222,10 +272,12 @@
    // action as tapping a tile (any TilesModel id, shown or not). Returns the
    // new state() or "unknown".
    function toggleTile(name) {
@@ -208,7 +208,7 @@
      target.toggle()
      return state()
    }
-@@ -199,6 +251,8 @@
+@@ -240,6 +292,8 @@
        var id = TilesModel.CATALOG[i].id
        var b = backends[id]
        out.push({ id: id, shown: TilesModel.indexOf(layout, id) >= 0, available: !!b && b.available,
@@ -217,7 +217,7 @@
                   enabled: !!b && b.enabled, status: b ? b.status : "" })
      }
      return JSON.stringify(out)
-@@ -243,8 +297,12 @@
+@@ -284,8 +338,12 @@
    property bool expanded: false
    property bool editing: false
    property bool parentUiReady: false
@@ -232,7 +232,7 @@
 
    onParentManagedChanged: {
      if (!parentUiReady) return
-@@ -252,7 +310,6 @@
+@@ -293,7 +351,6 @@
        editing = false
        pendingLayoutText = ""
        actionQueue = []
@@ -240,7 +240,7 @@
      } else layoutFile.reload()
    }
 
-@@ -276,8 +333,8 @@
+@@ -317,8 +374,8 @@
      watchChanges: true
      atomicWrites: true
      printErrors: false
@@ -251,7 +251,7 @@
      onFileChanged: reload()
    }
 
-@@ -296,7 +353,7 @@
+@@ -337,7 +394,7 @@
    function saveLayout(next) {
      if (parentManaged) return "managed"
      var clean = TilesModel.sanitize(next)
@@ -260,7 +260,7 @@
      pendingLayoutText = TilesModel.serialize(clean)
      if (!configDirMake.running) configDirMake.running = true
    }
-@@ -408,7 +465,8 @@
+@@ -449,7 +506,8 @@
    property var actionQueue: []
 
    function runTileAction(id, on) {
@@ -270,7 +270,7 @@
      setOptimistic(id, on)
      actionQueue = actionQueue.concat([[id, on ? "on" : "off"]])
      if (!actionProc.running) nextTileAction()
-@@ -418,6 +476,10 @@
+@@ -459,6 +517,10 @@
      if (actionQueue.length === 0) { refreshProbe(); return }
      var job = actionQueue[0]
      actionQueue = actionQueue.slice(1)
@@ -281,7 +281,7 @@
      actionProc.command = ["sh", scriptPath("tile-action.sh"), job[0], job[1]]
      actionProc.running = true
    }
-@@ -467,7 +529,7 @@
+@@ -508,7 +570,7 @@
      readonly property string status: !available ? "No Wi-Fi radio" : enabled ? "On" : "Off"
      readonly property bool longPress: true
      function toggle() { if (available) root.runTileAction("hotspot", !enabled) }
@@ -290,7 +290,7 @@
    }
 
    // Battery saver: power-profiles-daemon's power-saver profile.
-@@ -550,7 +612,8 @@
+@@ -591,7 +653,8 @@
    Timer {
      id: screenshotLater
      interval: 450
@@ -300,7 +300,7 @@
    }
 
    // Screen recording through omamobile-screenrecord (wf-recorder; Omarchy's
-@@ -570,6 +633,7 @@
+@@ -611,6 +674,7 @@
        probeLater.restart()
      }
      function start(audio) {
@@ -308,7 +308,7 @@
        recordPanelItem.close()
        root.setOptimistic("screen-record", true)
        root.dismiss()
-@@ -674,7 +738,7 @@
+@@ -715,7 +779,7 @@
      readonly property bool enabled: available && Networking.wifiEnabled
      readonly property string icon: enabled ? "󰤨" : "󰤭"
      readonly property bool details: true
@@ -317,7 +317,7 @@
      readonly property string status: {
        if (!backendAvailable) return "NetworkManager not running"
        if (!device) return "No Wi-Fi radio"
-@@ -691,18 +755,22 @@
+@@ -732,18 +796,22 @@
    // window, so the sheet goes away and the picker stays up on its own; its
    // back glyph brings the sheet back.
    function openWifiPanel() {
@@ -343,7 +343,7 @@
      if (page !== "wifi") wifiPicker.close()
      if (page !== "bluetooth") bluetoothPanelItem.close()
      if (page !== "record") recordPanelItem.close()
-@@ -727,6 +795,9 @@
+@@ -768,6 +836,9 @@
    WifiPanel {
      id: wifiPicker
      device: wifi.device
@@ -353,7 +353,7 @@
      onBackRequested: root.backToSheet(wifiPicker)
    }
 
-@@ -742,7 +813,7 @@
+@@ -783,7 +854,7 @@
      readonly property bool busy: pending
      readonly property string icon: enabled ? (connected ? "󰂱" : "󰂯") : "󰂲"
      readonly property bool details: true
@@ -362,7 +362,7 @@
      readonly property var connected: {
        var devices = Bluetooth.devices ? Bluetooth.devices.values : []
        for (var i = 0; i < devices.length; i++)
-@@ -775,8 +846,10 @@
+@@ -816,8 +887,10 @@
      id: bluetoothPanelItem
      adapter: bluetooth.adapter
      powerPending: bluetooth.pending
@@ -374,19 +374,20 @@
    }
 
    Timer {
-@@ -1043,9 +1116,9 @@
-     // The chevron (and a long press): the Mobile network page
+@@ -1098,10 +1171,10 @@
      // (omamobile.mobilenetwork), through the CLI, since a plugin only
-     // summons its own panels. Shown with a modem only.
--    readonly property bool details: available && !root.parentManaged
-+    readonly property bool details: available && root.dataDetailsMode !== "hide"
+     // summons its own panels. Shown with a modem, and with one the owner
+     // switched off on that page, which is where it is switched back on.
+-    readonly property bool details: (available || detailsUnavailable) && !root.parentManaged
++    readonly property bool details: (available || detailsUnavailable) && root.dataDetailsMode !== "hide"
+     readonly property bool detailsUnavailable: !available && root.probed.data_switch === "off"
      function openDetails() {
 -      if (root.parentManaged) return "managed"
 +      if (!root.actionAllowed("mobile-data", "details")) return "managed"
        root.dismiss()
        Quickshell.execDetached(["omarchy-shell", "shell", "summon", "omamobile.mobilenetwork", "{}"])
      }
-@@ -1555,6 +1628,15 @@
+@@ -1611,6 +1684,15 @@
              }
            }
 
@@ -402,7 +403,7 @@
            // ---------- Header: time and date, battery on the right
            Item {
              visible: !root.editing
-@@ -1678,7 +1760,7 @@
+@@ -1734,7 +1816,7 @@
                  visible: modelData.length === 0
                  anchors.centerIn: parent
                  textFormat: Text.PlainText
@@ -411,12 +412,13 @@
                  color: Qt.darker(root.foreground, 1.4)
                  font.family: Style.font.family
                  font.pixelSize: Style.font.body
-@@ -2092,11 +2174,12 @@
+@@ -2151,12 +2233,13 @@
      active: !!backend && backend.enabled
      available: !!backend && backend.available
      busy: !!backend && backend.busy === true
 -    details: !!backend && backend.details === true
 -      && (!host.parentManaged || tileId === "wifi" || tileId === "bluetooth")
+-    detailsUnavailable: !!backend && backend.detailsUnavailable === true && !host.parentManaged
 -    longPress: !host.parentManaged && !!backend && backend.longPress === true
 -    onClicked: if (backend) backend.toggle()
 -    onDetailsRequested: if (backend && (!host.parentManaged || tileId === "wifi" || tileId === "bluetooth")
@@ -425,6 +427,7 @@
 +    blockedToggle: !!host && host.actionMode(tileId, "toggle") === "block"
 +    blockedDetails: detailMode === "block"
 +    details: !!backend && backend.details === true && detailMode !== "hide"
++    detailsUnavailable: !!backend && backend.detailsUnavailable === true && detailMode !== "hide"
 +    longPress: !!backend && backend.longPress === true && detailMode !== "hide"
 +    onClicked: if (host) host.toggleTile(tileId)
 +    onDetailsRequested: if (host) host.openTileDetails(tileId)
@@ -432,16 +435,16 @@
  }
 --- a/usr/share/omamobile/shell/plugins/omamobile.quicksettings/Tile.qml
 +++ b/usr/share/omamobile/shell/plugins/omamobile.quicksettings/Tile.qml
-@@ -29,6 +29,8 @@
-   property bool busy: false
-   property bool details: false
+@@ -31,6 +31,8 @@
+   // The chevron opens the page even while the tile can't toggle.
+   property bool detailsUnavailable: false
    property bool longPress: false
 +  property bool blockedToggle: false
 +  property bool blockedDetails: false
 
    property color foreground: Commons.Color.popups.text
    property color accent: Commons.Color.accent
-@@ -108,7 +110,7 @@
+@@ -110,7 +112,7 @@
 
      TapHandler {
        id: touch
@@ -450,12 +453,12 @@
        gesturePolicy: TapHandler.DragThreshold
        cursorShape: Qt.PointingHandCursor
        longPressThreshold: 0.45
-@@ -156,7 +158,7 @@
+@@ -160,7 +162,7 @@
      MouseArea {
        id: chevronTouch
        anchors.fill: parent
--      enabled: root.available
-+      enabled: root.available || root.blockedDetails
+-      enabled: root.available || root.detailsUnavailable
++      enabled: root.available || root.detailsUnavailable || root.blockedDetails
        cursorShape: Qt.PointingHandCursor
        onClicked: root.detailsRequested()
      }
@@ -475,7 +478,7 @@
 
    readonly property int touchSize: Math.max(44, Style.space(48))
    readonly property int pad: Style.spacing.panelPadding
-@@ -507,11 +510,12 @@
+@@ -509,11 +512,12 @@
          // ---------- The radio switch
          BorderSurface {
            id: switchRow
@@ -490,7 +493,7 @@
            radius: Style.cornerRadius
            color: switchTouch.pressed ? Style.pressedFillFor(root.foreground, Commons.Color.accent)
              : root.wifiOn ? Util.alpha(Commons.Color.accent, Style.selectedFillAlpha)
-@@ -545,16 +549,16 @@
+@@ -547,16 +551,16 @@
            MouseArea {
              id: switchTouch
              anchors.fill: parent
@@ -510,7 +513,7 @@
            anchors.top: switchRow.bottom
            anchors.topMargin: visible ? Style.spacing.lg : 0
            anchors.left: parent.left
-@@ -571,7 +575,7 @@
+@@ -573,7 +577,7 @@
              anchors.margins: Style.spacing.xxl
              anchors.verticalCenter: parent.verticalCenter
              textFormat: Text.PlainText
@@ -519,7 +522,7 @@
              color: root.foreground
              font.family: Style.font.family
              font.pixelSize: Style.font.body
-@@ -580,6 +584,7 @@
+@@ -582,6 +586,7 @@
 
            MouseArea {
              anchors.fill: parent
@@ -546,7 +549,7 @@
      Qt.callLater(function() {
        if (root.shell && typeof root.shell.hide === "function") root.shell.hide(root.pluginId)
      })
-@@ -345,14 +348,12 @@
+@@ -366,14 +369,12 @@
    function toggle() {
      if (busy) return done()
      if (phase === "result" || phase === "error") { reset(); return "closed" }
@@ -563,7 +566,7 @@
    }
 
    // A held key (the keyboard's Mic, Power + Volume Up): push-to-talk;
-@@ -360,8 +361,7 @@
+@@ -381,8 +382,7 @@
    // bar listens is Done.
    function press() {
      if (busy) return mine ? done() : "busy"
@@ -573,7 +576,7 @@
    }
 
    function release() {
-@@ -384,6 +384,7 @@
+@@ -405,6 +405,7 @@
 
    // Done: stop listening; the transcript goes where the chip says.
    function done() {
@@ -581,7 +584,7 @@
      chooserOpen = false
      if (phase === "starting") { pendingStop = true; return "pending" }
      if (phase !== "listening") return "idle"
-@@ -405,7 +406,8 @@
+@@ -426,7 +427,8 @@
    // ---------------------------------------------------------------- recording
 
    function listen(hold) {
@@ -591,7 +594,7 @@
      dest = safeDestination(VoiceModel.contextDestination(appOnScreen, agentInFront))
      mine = true
      phase = "starting"
-@@ -427,6 +429,7 @@
+@@ -448,6 +450,7 @@
      startProc.running = true
      startTimeout.restart()
      stateFile.reload()
@@ -599,7 +602,7 @@
    }
 
    function reset() {
-@@ -478,6 +481,7 @@
+@@ -499,6 +502,7 @@
    }
 
    function applyTranscript(text) {
@@ -629,7 +632,7 @@
    property string omarchyPath: Quickshell.env("OMARCHY_PATH")
    property bool opened: false
 @@ -41,6 +46,7 @@
-   property int historyLimit: 300
+   property int historyLimit: 500
 
    function open(payloadJson) {
 +    if (!historyAllowed) return "managed"
@@ -647,59 +650,47 @@
    function normalizeEntry(value) {
 --- a/usr/share/omarchy/shell/plugins/notifications/Service.qml
 +++ b/usr/share/omarchy/shell/plugins/notifications/Service.qml
-@@ -1,6 +1,7 @@
- // Notification service for the omarchy shell.
-
- import QtQuick
-+import "file:/usr/share/omamobile/managed-ui" as ParentUi
- import QtQuick.Layouts
- import Quickshell
- import Quickshell.Io
-@@ -13,6 +14,7 @@
-
- Item {
-   id: service
-+  ParentUi.ManagedUiPolicy { id: parentUiPolicy }
-
-   // Injected by omarchy-shell (the first-party service loader).
-   property var shell: null
-@@ -80,7 +82,9 @@
-   readonly property alias doNotDisturb: persisted.doNotDisturb
-
+@@ -73,10 +73,13 @@
+   //
+   property bool doNotDisturb: false
    function setDoNotDisturb(value) {
 +    if (!parentUiPolicy.allowsEquivalentTileAction("dnd", "toggle")) return "managed"
-     persisted.doNotDisturb = !!value
-+    return persisted.doNotDisturb ? "on" : "off"
+     var on = !!value
+-    if (on === doNotDisturb) return
+-    doNotDisturb = on
+-    saveQuiet()
++    if (on !== doNotDisturb) {
++      doNotDisturb = on
++      saveQuiet()
++    }
++    return on ? "on" : "off"
    }
 
-   // popupModel feeds the on-screen toast stack — the only model the service
-@@ -954,15 +958,13 @@
-     }
+   // Persisted: nothing on screen says the desktop is quiet, so a reload must not lift it.
+@@ -1476,14 +1479,12 @@
+     function isDnd(): string { return service.doNotDisturb ? "on" : "off" }
 
      function toggleDnd(): string {
 -      service.setDoNotDisturb(!service.doNotDisturb)
--      return dndState()
+-      return isDnd()
 +      return service.setDoNotDisturb(!service.doNotDisturb)
      }
 
      function setDnd(value: string): string {
        var v = String(value || "").toLowerCase()
-       var on = v === "true" || v === "1" || v === "on" || v === "yes"
--      service.setDoNotDisturb(on)
--      return dndState()
-+      return service.setDoNotDisturb(on)
+-      service.setDoNotDisturb(v === "true" || v === "1" || v === "on" || v === "yes")
+-      return isDnd()
++      return service.setDoNotDisturb(v === "true" || v === "1" || v === "on" || v === "yes")
      }
 
-     function isDnd(): string {
+     // Dismiss, press the one button on, or focus the newest card on screen.
 --- a/usr/share/omarchy/shell/plugins/services/idle/Service.qml
 +++ b/usr/share/omarchy/shell/plugins/services/idle/Service.qml
-@@ -1,4 +1,5 @@
- import QtQuick
+@@ -5,9 +5,11 @@
+ import Quickshell.Wayland
+ import "IdleModel.js" as IdleModel
+ import qs.Commons
 +import "file:/usr/share/omamobile/managed-ui" as ParentUi
- import Quickshell
- import Quickshell.Hyprland
- import Quickshell.Io
-@@ -7,6 +8,7 @@
 
  Item {
    id: root
@@ -707,7 +698,7 @@
 
    // Injected by omarchy-shell (the first-party service loader).
    property var shell: null
-@@ -244,6 +246,7 @@
+@@ -245,6 +247,7 @@
    }
 
    function applyStayAwake(value, persist, reason) {
@@ -715,7 +706,7 @@
      var enabled = !!value
      var changed = !root.stayAwakeStateLoaded || root.stayAwake !== enabled
 
-@@ -358,8 +361,10 @@
+@@ -359,8 +362,10 @@
        if (root.hasPendingStayAwakePersist) {
          var pending = root.pendingStayAwakePersist
          root.hasPendingStayAwakePersist = false
@@ -730,11 +721,11 @@
        root.refreshStayAwakeState()
 --- a/usr/share/omarchy/shell/plugins/services/nightlight/Service.qml
 +++ b/usr/share/omarchy/shell/plugins/services/nightlight/Service.qml
-@@ -1,9 +1,11 @@
- import QtQuick
-+import "file:/usr/share/omamobile/managed-ui" as ParentUi
+@@ -2,9 +2,11 @@
  import Quickshell.Io
  import "NightlightModel.js" as NightlightModel
+ import qs.Commons
++import "file:/usr/share/omamobile/managed-ui" as ParentUi
 
  Item {
    id: root
@@ -742,7 +733,7 @@
 
    // Injected by omarchy-shell (the first-party service loader).
    property var shell: null
-@@ -25,24 +27,25 @@
+@@ -26,24 +28,25 @@
    }
 
    function setNightlight(value) {
@@ -773,7 +764,7 @@
    }
 
    function runApply(temp) {
-@@ -75,8 +78,10 @@
+@@ -78,8 +81,10 @@
      onExited: function() {
        if (root.hasPendingTemperature) {
          root.hasPendingTemperature = false
@@ -786,7 +777,7 @@
        }
 
        root.refresh()
-@@ -97,19 +102,15 @@
+@@ -100,19 +105,15 @@
      }
 
      function enable(): string {
@@ -822,7 +813,7 @@
      interval: 50
 --- a/usr/share/omarchy/shell/shell.qml
 +++ b/usr/share/omarchy/shell/shell.qml
-@@ -17,6 +17,11 @@
+@@ -18,6 +18,11 @@
 
    ParentUi.ManagedUiPolicy { id: parentUiPolicy }
    readonly property bool parentManaged: parentUiPolicy.locked

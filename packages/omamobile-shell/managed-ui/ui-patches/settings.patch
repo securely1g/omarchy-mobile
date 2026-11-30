@@ -10,14 +10,14 @@
 @@ -47,6 +48,9 @@
  Item {
    id: root
- 
+
 +  ParentUi.ManagedUiPolicy { id: parentUiPolicy }
 +  readonly property bool parentManaged: parentUiPolicy.locked
 +
    // Injected by the host.
    property var shell: null
    property var manifest: null
-@@ -105,6 +109,7 @@
+@@ -146,6 +150,7 @@
        opened: opened,
        expanded: expanded,
        editing: editing,
@@ -25,15 +25,15 @@
        tiles: layout,
        wifi: wifi.enabled,
        bluetooth: bluetooth.enabled,
-@@ -142,6 +147,7 @@
- 
+@@ -183,6 +188,7 @@
+
    // `shell call omamobile.quicksettings openSettings ''`: the header's gear.
    function openSettings() {
 +    if (parentManaged) return "managed"
      root.dismiss()
      Quickshell.execDetached(["omarchy-menu", "summon", "root"])
      return "ok"
-@@ -175,6 +181,7 @@
+@@ -216,6 +222,7 @@
    // action as tapping a tile (any TilesModel id, shown or not). Returns the
    // new state() or "unknown".
    function toggleTile(name) {
@@ -41,24 +41,24 @@
      var target = backends[String(name || "")]
      if (!target) return "unknown"
      if (!target.available) return "unavailable"
-@@ -198,6 +205,7 @@
+@@ -239,6 +246,7 @@
    }
- 
+
    function setTiles(ids) {
 +    if (parentManaged) return "managed"
      var list = TilesModel.parseList(ids)
      if (!list) return "invalid"
      saveLayout(list)
-@@ -213,6 +221,7 @@
+@@ -254,6 +262,7 @@
    }
- 
+
    function resetTiles() {
 +    if (parentManaged) return "managed"
      saveLayout(TilesModel.defaults())
      return JSON.stringify(layout)
    }
-@@ -233,7 +242,23 @@
- 
+@@ -274,7 +283,23 @@
+
    property bool expanded: false
    property bool editing: false
 -  property var layout: TilesModel.defaults()
@@ -82,7 +82,7 @@
    // Collapsed: the first tiles, in whole rows (four upright at two
    // columns, six on the side at three).
    readonly property var quickTiles: TilesModel.quickRow(layout, Math.ceil(TilesModel.QUICK_COUNT / tileColumns) * tileColumns)
-@@ -251,8 +276,8 @@
+@@ -292,8 +317,8 @@
      watchChanges: true
      atomicWrites: true
      printErrors: false
@@ -92,8 +92,8 @@
 +    onLoadFailed: function(error) { root.layout = root.readLayout("") }
      onFileChanged: reload()
    }
- 
-@@ -261,6 +286,7 @@
+
+@@ -302,6 +327,7 @@
      id: configDirMake
      command: ["mkdir", "-p", root.configDir]
      onExited: {
@@ -101,96 +101,97 @@
        if (root.pendingLayoutText === "") return
        layoutFile.setText(root.pendingLayoutText)
        root.pendingLayoutText = ""
-@@ -268,6 +294,7 @@
+@@ -309,6 +335,7 @@
    }
- 
+
    function saveLayout(next) {
 +    if (parentManaged) return "managed"
      var clean = TilesModel.sanitize(next)
      if (!TilesModel.sameLayout(clean, layout)) layout = clean
      pendingLayoutText = TilesModel.serialize(clean)
-@@ -275,6 +302,7 @@
+@@ -316,6 +343,7 @@
    }
- 
+
    function startEditing() {
 +    if (parentManaged) return "managed"
      editModel.clear()
      for (var i = 0; i < layout.length; i++) editModel.append({ tileId: layout[i] })
      expanded = true
-@@ -288,17 +316,20 @@
+@@ -329,17 +357,20 @@
    }
- 
+
    function finishEditing() {
 +    if (parentManaged) return "managed"
      saveLayout(editModelLayout())
      editing = false
    }
- 
+
    function removeTileAt(index) {
 +    if (parentManaged) return "managed"
      if (index < 0 || index >= editModel.count) return
      editModel.remove(index, 1)
      saveLayout(editModelLayout())
    }
- 
+
    function addTile(id) {
 +    if (parentManaged) return "managed"
      if (TilesModel.indexOf(editModelLayout(), id) >= 0) return
      editModel.append({ tileId: id })
      saveLayout(editModelLayout())
-@@ -316,6 +347,7 @@
+@@ -357,6 +388,7 @@
    }
- 
+
    function requestReset() {
 +    if (parentManaged) return "managed"
      if (!confirmReset) {
        confirmReset = true
        disarmReset.restart()
-@@ -326,6 +358,7 @@
+@@ -367,6 +399,7 @@
    }
- 
+
    function resetLayout() {
 +    if (parentManaged) return "managed"
      var list = TilesModel.defaults()
      editModel.clear()
      for (var i = 0; i < list.length; i++) editModel.append({ tileId: list[i] })
-@@ -336,7 +369,7 @@
- 
+@@ -377,7 +410,7 @@
+
    // Probe once at load so the first open doesn't show every probed tile
    // dimmed while the pass runs.
 -  Component.onCompleted: refreshProbe()
 +  Component.onCompleted: { parentUiReady = true; refreshProbe() }
- 
+
    // ---------------------------------------------------------------- probed tiles
- 
-@@ -375,6 +408,7 @@
+
+@@ -416,6 +449,7 @@
    property var actionQueue: []
- 
+
    function runTileAction(id, on) {
 +    if (parentManaged && managedTiles.indexOf(String(id || "")) < 0) return "managed"
      setOptimistic(id, on)
      actionQueue = actionQueue.concat([[id, on ? "on" : "off"]])
      if (!actionProc.running) nextTileAction()
-@@ -668,6 +702,7 @@
- 
+@@ -709,6 +743,7 @@
+
    // One page at a time.
    function openPage(page) {
 +    if (parentManaged && page !== "wifi" && page !== "bluetooth") return "managed"
      if (page !== "wifi") wifiPicker.close()
      if (page !== "bluetooth") bluetoothPanelItem.close()
      if (page !== "record") recordPanelItem.close()
-@@ -1008,8 +1043,9 @@
-     // The chevron (and a long press): the Mobile network page
+@@ -1063,9 +1098,10 @@
      // (omamobile.mobilenetwork), through the CLI, since a plugin only
-     // summons its own panels. Shown with a modem only.
--    readonly property bool details: available
-+    readonly property bool details: available && !root.parentManaged
+     // summons its own panels. Shown with a modem, and with one the owner
+     // switched off on that page, which is where it is switched back on.
+-    readonly property bool details: available || detailsUnavailable
++    readonly property bool details: (available || detailsUnavailable) && !root.parentManaged
+     readonly property bool detailsUnavailable: !available && root.probed.data_switch === "off"
      function openDetails() {
 +      if (root.parentManaged) return "managed"
        root.dismiss()
        Quickshell.execDetached(["omarchy-shell", "shell", "summon", "omamobile.mobilenetwork", "{}"])
      }
-@@ -1570,6 +1606,7 @@
+@@ -1626,6 +1662,7 @@
              GlyphButton {
                id: settingsButton
                objectName: "settingsButton"
@@ -198,21 +199,23 @@
                anchors.right: parent.right
                anchors.verticalCenter: parent.verticalCenter
                glyph: "󰒓"
-@@ -1651,7 +1688,7 @@
- 
+@@ -1707,7 +1744,7 @@
+
            // ---------- Page dots and the pencil
            Item {
 -            visible: root.expanded && !root.editing
 +            visible: root.expanded && !root.editing && !root.parentManaged
              width: parent.width
              height: visible ? editButton.height : 0
- 
-@@ -2056,8 +2093,10 @@
+
+@@ -2115,9 +2152,11 @@
      available: !!backend && backend.available
      busy: !!backend && backend.busy === true
      details: !!backend && backend.details === true
+-    detailsUnavailable: !!backend && backend.detailsUnavailable === true
 -    longPress: !!backend && backend.longPress === true
 +      && (!host.parentManaged || tileId === "wifi" || tileId === "bluetooth")
++    detailsUnavailable: !!backend && backend.detailsUnavailable === true && !host.parentManaged
 +    longPress: !host.parentManaged && !!backend && backend.longPress === true
      onClicked: if (backend) backend.toggle()
 -    onDetailsRequested: if (backend && typeof backend.openDetails === "function") backend.openDetails()
@@ -229,17 +232,20 @@
  import Quickshell
  import Quickshell.Hyprland
  import Quickshell.Io
-@@ -29,6 +30,9 @@
+@@ -29,6 +30,12 @@
  Item {
    id: root
- 
-+  ParentUi.ManagedUiPolicy { id: parentUiPolicy }
+
++  ParentUi.ManagedUiPolicy {
++    id: parentUiPolicy
++    onSnapshotChanged: if (root.parentUiReady) root.refreshApps()
++  }
 +  readonly property bool parentManaged: parentUiPolicy.locked
 +
    // Injected by the host.
    property string omarchyPath: Quickshell.env("OMARCHY_PATH")
    property var shell: null
-@@ -67,7 +71,7 @@
+@@ -67,7 +74,7 @@
    // in Omarchy's menu shows up here at once.
    property string agentId: ""
    readonly property string agentName: LauncherModel.agentName(agentId)
@@ -247,17 +253,17 @@
 +  readonly property bool hasAgent: !parentManaged && agentId.length > 0
    readonly property string agentIcon: hasAgent
      ? Util.fileUrl(omarchyPath + "/shell/plugins/agents/assets/" + agentId + ".svg") : ""
- 
-@@ -106,7 +110,7 @@
- 
+
+@@ -106,7 +113,7 @@
+
    // ---------------------------------------------------------------- results
- 
+
 -  readonly property bool promptMode: LauncherModel.looksLikePrompt(query, apps.length, sentenceWords)
 +  readonly property bool promptMode: !parentManaged && LauncherModel.looksLikePrompt(query, apps.length, sentenceWords)
    readonly property bool hasQuery: query.trim().length > 0
- 
+
    function refreshApps() {
-@@ -115,7 +119,8 @@
+@@ -115,7 +122,8 @@
      var rows = appLibrary ? appLibrary.sortedEntries(query) : []
      var entries = []
      for (var i = 0; i < rows.length; i++)
@@ -267,24 +273,30 @@
      // The same list again (each open asks; the icon refresh after a slide
      // asks again) keeps the model: a new array resets the grid and rebuilds
      // every cell, a visible flash under a sliding drawer.
-@@ -124,6 +129,8 @@
+@@ -124,6 +132,8 @@
      if (!same) apps = entries
    }
- 
+
 +  property bool parentUiReady: false
 +  onParentManagedChanged: if (parentUiReady) refreshApps()
    onQueryChanged: refreshApps()
    onAppLibraryChanged: refreshApps()
- 
-@@ -140,6 +147,7 @@
+
+@@ -140,6 +150,13 @@
    // own if it is already open. Omarchy's "Launching…" feedback stays.
    function launchApp(entry) {
      if (!entry || !entry.id) return
 +    if (parentManaged && !parentUiPolicy.allowsApplication(entry.id)) return "managed"
++    if (parentUiPolicy.applicationAllowlistActive) {
++      if (!appLibrary) return "managed"
++      appLibrary.launch(entry.id, appLibrary.entryName(entry))
++      dismiss()
++      return
++    }
      if (appLibrary && typeof appLibrary.beginLaunchFeedback === "function" && !LauncherModel.opensShellSurface(entry))
        appLibrary.beginLaunchFeedback(appLibrary.entryName(entry))
      Quickshell.execDetached(LauncherModel.appArgv(entry.id))
-@@ -150,6 +158,7 @@
+@@ -150,6 +167,7 @@
    // (omamobile.home), on the page it shows, and go there, as on Android.
    // Through IPC, like the switcher: a plugin only summons its own panels.
    function addToHome(entry) {
@@ -292,15 +304,15 @@
      if (!entry) return
      Quickshell.execDetached(["qs", "ipc", "-p", Quickshell.shellDir, "call", "shell", "call",
                               "omamobile.home", "addApp", String(entry.id)])
-@@ -157,6 +166,7 @@
+@@ -157,6 +175,7 @@
    }
- 
+
    function askAgent(prompt) {
 +    if (parentManaged) return "managed"
      var text = String(prompt || "").trim()
      if (!text) return "empty"
      if (!hasAgent) {
-@@ -172,6 +182,10 @@
+@@ -172,6 +191,10 @@
    // Enter: the agent when the text reads as a prompt, else the top app.
    function activate() {
      if (!hasQuery) return
@@ -311,7 +323,7 @@
      if (promptMode || apps.length === 0) askAgent(query)
      else launchApp(apps[0])
    }
-@@ -246,7 +260,8 @@
+@@ -246,7 +269,8 @@
        apps: apps.length,
        library: shell && shell.appLibrary ? "host" : (appLibrary ? "local" : "none"),
        agent: agentId,
@@ -320,17 +332,17 @@
 +      command: parentManaged ? null : (hasAgent ? LauncherModel.promptArgv("<prompt>") : LauncherModel.PICK_AGENT_ARGV)
      })
    }
- 
-@@ -399,7 +414,7 @@
+
+@@ -399,7 +423,7 @@
      return true
    }
- 
+
 -  Component.onCompleted: DrawerLink.publish(root)
 +  Component.onCompleted: { parentUiReady = true; refreshApps(); DrawerLink.publish(root) }
    Component.onDestruction: DrawerLink.withdraw(root)
- 
+
    // ---------------------------------------------------------------- dock
-@@ -952,7 +967,7 @@
+@@ -956,7 +980,7 @@
        BorderSurface {
          id: askRow
          objectName: "askRow"
@@ -351,7 +363,7 @@
 @@ -56,6 +57,9 @@
  Item {
    id: root
- 
+
 +  ParentUi.ManagedUiPolicy { id: parentUiPolicy }
 +  readonly property bool parentManaged: parentUiPolicy.locked
 +
@@ -373,12 +385,12 @@
 +    if (value === "type" && appOnScreen && !agentInFront) return value
 +    return "copy"
 +  }
- 
+
    readonly property int touchSize: Math.max(44, Style.space(48))
    readonly property int pad: Style.spacing.panelPadding
 @@ -165,6 +178,7 @@
    }
- 
+
    function setSetting(key, value) {
 +    if (parentManaged) return "managed"
      settings = VoiceModel.withSetting(settings, key, value)
@@ -386,7 +398,7 @@
      settingsWrite.command = ["sh", "-c", 'mkdir -p "$(dirname "$1")" && printf %s "$2" >"$1.new" && mv -f "$1.new" "$1"',
 @@ -205,6 +219,7 @@
    readonly property var durationRows: VoiceModel.durationRows(maxSeconds)
- 
+
    function chooseDuration(seconds) {
 +    if (parentManaged) return "managed"
      if (seconds === maxSeconds || phase !== "idle") return
@@ -394,7 +406,7 @@
      maxSeconds = seconds
 @@ -232,6 +247,7 @@
    }
- 
+
    function chooseModel(id) {
 +    if (parentManaged) return "managed"
      if (downloading || id === modelId) return
@@ -402,7 +414,7 @@
      if (installed.indexOf(id) >= 0) { switchModel(id); return }
 @@ -242,6 +258,7 @@
    }
- 
+
    function switchModel(id) {
 +    if (parentManaged) return "managed"
      modelId = id
@@ -416,34 +428,34 @@
        opened = true
        settingsOpen = true
        refreshModels()
-@@ -305,6 +323,7 @@
+@@ -326,6 +344,7 @@
    }
- 
+
    function openSettings() {
 +    if (parentManaged) return "managed"
      if (shell && typeof shell.summon === "function") shell.summon(pluginId, JSON.stringify({ page: "settings" }))
      else open(JSON.stringify({ page: "settings" }))
      return "ok"
-@@ -316,7 +335,7 @@
+@@ -337,7 +356,7 @@
                              pushToTalk: pushToTalk, elapsed: Math.floor(elapsed), agent: agentId,
                              agentInFront: agentInFront, appOnScreen: appOnScreen, chars: transcript.length,
                              preview: previewProc.running, partialChars: partial.length,
 -                            model: modelId, settings: settings })
 +                            model: modelId, settings: settings, parentManaged: parentManaged })
    }
- 
+
    // ---------------------------------------------------------------- calls (VoiceLink.js, IPC, omamobile-voice)
-@@ -379,7 +398,7 @@
+@@ -400,7 +419,7 @@
    }
- 
+
    function choose(d) {
 -    if (choices.indexOf(d) >= 0) dest = d
 +    if (choices.indexOf(d) >= 0) dest = safeDestination(d)
      chooserOpen = false
    }
- 
-@@ -387,7 +406,7 @@
- 
+
+@@ -408,7 +427,7 @@
+
    function listen(hold) {
      if (busy) return
 -    dest = VoiceModel.contextDestination(appOnScreen, agentInFront)
@@ -451,15 +463,15 @@
      mine = true
      phase = "starting"
      chooserOpen = false
-@@ -459,6 +478,7 @@
+@@ -480,6 +499,7 @@
    }
- 
+
    function applyTranscript(text) {
 +    dest = safeDestination(dest)
      var r = VoiceModel.afterRead(dest, text, settings.confirmSend)
      if (r.phase === "error" && readTries < 4) {
        readTries++
-@@ -482,6 +502,7 @@
+@@ -503,6 +523,7 @@
    // Ask: the launcher's prompt (a terminal with the agent and the text as
    // its first prompt), or Omarchy's agent picker when none is chosen yet.
    function sendAsk(text) {
@@ -467,24 +479,24 @@
      var t = VoiceModel.cleanTranscript(text)
      if (!t) return
      if (hasAgent) Util.execArgv(LauncherModel.promptArgv(t))
-@@ -489,6 +510,7 @@
+@@ -510,6 +531,7 @@
    }
- 
+
    function askNow() {
 +    if (parentManaged) return "managed"
      var t = VoiceModel.cleanTranscript(editor.text)
      reset()
      sendAsk(t)
-@@ -498,7 +520,7 @@
+@@ -519,7 +541,7 @@
      var keep = dest
      reset()
      listen(false)
 -    dest = keep
 +    dest = safeDestination(keep)
    }
- 
+
    // ---------------------------------------------------------------- processes
-@@ -800,7 +822,7 @@
+@@ -821,7 +843,7 @@
            objectName: "transcript"
            width: parent.width
            height: visible ? Math.min(Style.space(150), Math.max(Style.space(88), editor.implicitHeight)) : 0
@@ -493,7 +505,7 @@
            contentHeight: editor.implicitHeight
            clip: true
            boundsBehavior: Flickable.StopAtBounds
-@@ -831,7 +853,7 @@
+@@ -852,7 +874,7 @@
          InfoRow {
            objectName: "permissionWarning"
            width: parent.width
@@ -502,19 +514,19 @@
            glyph: "󰀦"
            text: VoiceModel.permissionText(root.agentName)
            foreground: root.warning
-@@ -875,7 +897,7 @@
+@@ -896,7 +918,7 @@
            height: root.touchSize
            spacing: Style.spacing.lg
            layoutDirection: Qt.RightToLeft
 -          visible: root.phase === "result"
 +          visible: root.phase === "result" && !root.parentManaged
- 
+
            SheetAction {
              objectName: "ask"
-@@ -932,7 +954,7 @@
+@@ -953,7 +975,7 @@
    PanelWindow {
      id: sheetWindow
- 
+
 -    visible: root.opened || root.reveal > 0
 +    visible: !root.parentManaged && (root.opened || root.reveal > 0)
      anchors { top: true; bottom: true; left: true; right: true }

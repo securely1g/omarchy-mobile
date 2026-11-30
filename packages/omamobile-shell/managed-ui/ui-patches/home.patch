@@ -5,13 +5,13 @@
  import "owl" as Owl
  import "Readable.js" as Readable
 +import "file:/usr/share/omamobile/managed-ui" as ParentUi
- 
+
  // Home screens, after Android launchers (Omalauncher, Pixel Launcher): pages
  // of app shortcuts and widgets on the wallpaper, swiped sideways, with page
 @@ -42,6 +43,37 @@
  Item {
    id: root
- 
+
 +  ParentUi.ManagedUiPolicy { id: parentUiPolicy }
 +  readonly property bool parentManaged: parentUiPolicy.locked
 +  onParentManagedChanged: Qt.callLater(root.syncParentPolicy)
@@ -61,7 +61,7 @@
    property var undoRemoved: null
 -  readonly property bool wantsKeyboard: sheet === "apps" || sheet === "settings" || sheet === "create" || owlTyping
 +  readonly property bool wantsKeyboard: !parentManaged && (sheet === "apps" || sheet === "settings" || sheet === "create" || owlTyping)
- 
+
    // Bumped when desktop entries change, so app tiles look themselves up again.
    property int appsRevision: 0
 @@ -118,7 +152,7 @@
@@ -70,12 +70,12 @@
    }
 -  Component.onCompleted: { mkdirProc.running = true; widgetsInit.running = true }
 +  Component.onCompleted: { mkdirProc.running = true; root.syncParentPolicy() }
- 
+
    FileView {
      id: store
 @@ -131,12 +165,13 @@
    }
- 
+
    function loadText(text) {
 +    if (parentManaged && loaded) return
      if (loaded && text === lastWritten) return
@@ -99,14 +99,14 @@
    }
 @@ -191,6 +226,7 @@
    }
- 
+
    function flush() {
 +    if (parentManaged) return false
      if (!loaded) return
      if (corrupt) { if (!backupProc.running) backupProc.running = true; return }
      lastWritten = HomeModel.serialize(layout)
 @@ -200,6 +236,7 @@
- 
+
    // Every edit goes through here.
    function commit(next) {
 +    if (parentManaged) return false
@@ -141,7 +141,7 @@
 -    onExited: { widgetWatcher.running = true; root.scanWidgets() }
 +    onExited: if (!root.parentManaged) { widgetWatcher.running = true; root.scanWidgets() }
    }
- 
+
    // Same watch as Omarchy's PluginRegistry on ~/.config/omarchy/plugins.
 @@ -351,9 +390,9 @@
      stdout: SplitParser {
@@ -154,7 +154,7 @@
 +  }
 +  Timer { id: widgetWatcherRestart; interval: 2000; onTriggered: if (!root.parentManaged) widgetWatcher.running = true }
    Timer { id: widgetScanTimer; interval: 400; onTriggered: root.scanWidgets() }
- 
+
    property bool scanPending: false
 @@ -363,18 +402,20 @@
      stdout: StdioCollector { id: widgetScanOut; waitForEnd: true }
@@ -166,20 +166,20 @@
        if (root.scanPending) { root.scanPending = false; root.scanWidgets() }
      }
    }
- 
+
    function scanWidgets() {
 +    if (parentManaged) return "managed"
      if (widgetScan.running) { scanPending = true; return }
      widgetScan.running = true
    }
- 
+
    function applyScan(scan) {
 +    if (parentManaged) return "managed"
      // Changed code is loaded fresh: Qt keeps components by URL, so the
      // URL carries the hash, and the cache is cleared for files a widget
      // imports from its own folder. (Omarchy's plugin reload does the same.)
 @@ -404,6 +445,7 @@
- 
+
    // What a placed user widget shows: { state, message, url, record }.
    function userCard(widgetId) {
 +    if (parentManaged) return { state: "managed", message: "Managed by your parent", url: "", record: null }
@@ -232,13 +232,13 @@
      Object.keys(stamped).forEach(function(k) { if (stamped[k].auto && !stamped[k].at) stamped[k].at = new Date().toISOString() })
 @@ -583,6 +631,7 @@
    }
- 
+
    function owlCard(widgetId) {
 +    if (parentManaged) return { state: "managed", message: "Managed by your parent", record: null, info: null, approval: null }
      if (HomeModel.isOwlType(widgetId)) {
        const bi = owlBuiltinInfo(widgetId)
        const ba = owlApprovals[widgetId] || null
-@@ -626,7 +675,7 @@
+@@ -631,7 +680,7 @@
    // The app drawer covers it once fully open (its surface is always mapped,
    // so it has no openlayer event to go by; drawerProgress below).
    readonly property bool homeShown: HomeModel.homeShown(owlPanelOff, appOnScreen, coveringLayers) && drawerProgress < 1
@@ -247,9 +247,9 @@
    // The app drawer (omamobile.launcher's root, through its DrawerLink.js,
    // which DrawerLinkClient.qml beside it imports), for the swipe up and for
    // how far open it is. Loaded from the launcher's folder so both plugins
-@@ -750,12 +799,14 @@
+@@ -755,12 +804,14 @@
    property string pendingApprove: ""
- 
+
    function openStoreWidget(storeId) {
 +    if (parentManaged) return "managed"
      owlStoreDetail = String(storeId)
@@ -262,7 +262,7 @@
      const id = String(storeId).replace("/", ".")
      if (UserWidgets.findRecord(userScan, id)) { openOwlApproval(id); return id }
      runHelper(UserWidgets.storeCopyArgv(storeId), function(code, out, err) {
-@@ -766,6 +817,7 @@
+@@ -771,6 +822,7 @@
      return id
    }
    function updateFromStore(widgetId) {
@@ -270,7 +270,7 @@
      runHelper(UserWidgets.storeUpdateArgv(widgetId), function(code, out, err) {
        root.flash(code === 0 ? "Updated; if it runs anything new, it asks again" : (err.trim() || "Couldn't update it"))
        root.scanWidgets()
-@@ -774,6 +826,7 @@
+@@ -779,6 +831,7 @@
    // Only when the user taps "Check the store now": the one network fetch of
    // widget code, every file checked against the store's index.
    function fetchStore() {
@@ -278,7 +278,7 @@
      owlStoreMessage = "Checking the store\u2026"
      runHelper(UserWidgets.STORE_FETCH_ARGV, function(code, out, err) {
        root.owlStoreMessage = code === 0 ? "Checked: " + out.trim() : (err.trim().split("\n").slice(-1)[0] || "Couldn't reach the store")
-@@ -784,6 +837,7 @@
+@@ -789,6 +842,7 @@
    // The approval sheet.
    property string owlApproveId: ""
    function openOwlApproval(widgetId) {
@@ -286,7 +286,7 @@
      owlApproveId = String(widgetId)
      setEditing(true)
      sheet = "owl-approve"
-@@ -801,11 +855,12 @@
+@@ -806,11 +860,12 @@
        var done = root.helperDone
        root.helperDone = null
        root.helperBusy = false
@@ -294,21 +294,21 @@
 +      if (done && !root.parentManaged) done(code, String(helperOut.text || ""), String(helperErr.text || ""))
      }
    }
- 
+
    function runHelper(argv, done) {
 +    if (parentManaged) return false
      if (helperBusy) { flash("Still busy with the last one"); return false }
      helperBusy = true
      helperDone = done
-@@ -821,6 +876,7 @@
+@@ -826,6 +881,7 @@
    property string createError: ""
- 
+
    function openCreate(mode, widgetId) {
 +    if (parentManaged) return "managed"
      createMode = mode === "edit" ? "edit" : "create"
      createTarget = createMode === "edit" ? String(widgetId || "") : ""
      createError = ""
-@@ -835,6 +891,7 @@
+@@ -840,6 +896,7 @@
    // Create: a folder from the template, placed as soon as the scan sees it,
    // and the agent started in it with the description.
    function createWidgetNow(description) {
@@ -316,86 +316,93 @@
      var text = String(description || "").trim()
      if (!text) { createError = "Describe the widget first"; return "empty" }
      // A second try (say, after choosing an agent) reuses the folder made by
-@@ -856,6 +913,7 @@
+@@ -861,6 +918,7 @@
    }
- 
+
    function editWidget(widgetId, description) {
 +    if (parentManaged) return "managed"
      var r = UserWidgets.findRecord(userScan, widgetId)
      if (!r) { createError = "No widget called " + widgetId; return "unknown" }
      var name = r.manifest ? r.manifest.name : widgetId
-@@ -867,6 +925,7 @@
+@@ -872,6 +930,7 @@
    }
- 
+
    function startAgent(widgetId, prompt) {
 +    if (parentManaged) return "managed"
      var started = runHelper(UserWidgets.agentArgv(widgetId, prompt), function(code, out, err) {
        var outcome = UserWidgets.agentOutcome(code, err)
        if (outcome.kind === "launched") {
-@@ -884,6 +943,7 @@
+@@ -889,6 +948,7 @@
    }
- 
+
    function removeUserWidget(widgetId) {
 +    if (parentManaged) return "managed"
      runHelper(UserWidgets.removeArgv(widgetId), function(code, out, err) {
        if (code !== 0) { root.flash(err.trim() || "Couldn't remove it"); return }
        root.commit(HomeModel.removeWidgetType(root.layout, UserWidgets.typeFor(widgetId)))
-@@ -894,6 +954,7 @@
- 
+@@ -899,6 +959,7 @@
+
    // An installed example becomes the user's own copy, then goes on the page.
    function copyExample(widgetId) {
 +    if (parentManaged) return "managed"
      if (UserWidgets.findRecord(userScan, widgetId)) return addWidgetHere(UserWidgets.typeFor(widgetId))
      runHelper(UserWidgets.copyArgv(widgetId), function(code, out, err) {
        if (code !== 0) { root.flash(err.trim() || "Couldn't copy it"); return }
-@@ -929,7 +990,7 @@
+@@ -934,7 +995,7 @@
    }
- 
+
    function longPressAllowed() {
 -    return !fpBusy && Date.now() >= fpQuietUntil
 +    return !parentManaged && !fpBusy && Date.now() >= fpQuietUntil
    }
- 
+
    // ---------------------------------------------------------------- actions
-@@ -941,11 +1002,12 @@
+@@ -973,11 +1034,12 @@
    }
- 
+
    function setEditing(on) {
 -    editing = !!on && !landscape
 +    editing = !parentManaged && !!on && !landscape
      if (!editing) { sheet = ""; settingsId = "" }
    }
- 
+
    function requestEdit() {
 +    if (parentManaged) return "managed"
      if (!longPressAllowed()) return "busy"
      if (landscape) { flash("Turn the phone upright to edit"); return "landscape" }
      sawTouch()
-@@ -957,6 +1019,7 @@
+@@ -989,8 +1051,14 @@
    // Omarchy starts it (uwsm-app -- gtk-launch) on a new empty workspace, or
    // is focused on its own if it is already open.
    function launch(appId) {
 +    if (!parentUiPolicy.allowsApplication(appId)) return false
      var entry = entryFor(appId)
      if (!entry || !entry.id) return false
++    if (parentUiPolicy.applicationAllowlistActive) {
++      if (!appLibrary) return false
++      appLibrary.launch(entry.id, appLibrary.entryName(entry))
++      return true
++    }
      if (appLibrary && typeof appLibrary.beginLaunchFeedback === "function" && !HomeModel.opensShellSurface(entry))
-@@ -966,6 +1029,7 @@
+       appLibrary.beginLaunchFeedback(appLibrary.entryName(entry))
+     Quickshell.execDetached(HomeModel.appLaunchArgv(entry.id))
+@@ -998,6 +1066,7 @@
    }
- 
+
    function addWidgetHere(type, keepSheet) {
 +    if (parentManaged) return "managed"
      var next = HomeModel.addWidget(layout, currentPage, type, userCatalog)
      if (!next) return "unknown"
      if (!next.placed) { flash("No room for that"); return "full" }
-@@ -981,6 +1045,7 @@
+@@ -1013,6 +1082,7 @@
    }
- 
+
    function addAppHere(appId, page) {
 +    if (parentManaged) return "managed"
      var next = HomeModel.addApp(layout, page === undefined ? currentPage : page, appId)
      if (!next || !next.placed) { flash("No room for that"); return "full" }
      commit(next)
-@@ -994,6 +1059,7 @@
+@@ -1026,6 +1096,7 @@
    // item back with its settings (a weather place, a note), in its cell or
    // the nearest free one, even after other edits.
    function removeItem(id) {
@@ -403,49 +410,49 @@
      var found = HomeModel.findItem(layout, id)
      if (!found) return
      commit(HomeModel.removeItem(layout, id))
-@@ -1005,6 +1071,7 @@
+@@ -1037,6 +1108,7 @@
    }
- 
+
    function undoRemove() {
 +    if (parentManaged) return "managed"
      var removed = undoRemoved
      undoRemoved = null
      notice = ""
-@@ -1018,6 +1085,7 @@
+@@ -1050,6 +1122,7 @@
    }
- 
+
    function moveItem(id, page, x, y) {
 +    if (parentManaged) return "managed"
      if (page >= layout.pages.length) commit(HomeModel.addPage(layout))
      var next = HomeModel.moveItem(layout, id, page, x, y)
      if (next.moved === false) { flash("No room on that page"); return }
-@@ -1027,14 +1095,17 @@
+@@ -1059,14 +1132,17 @@
    }
- 
+
    function resizeItem(id, w, h) {
 +    if (parentManaged) return "managed"
      commit(HomeModel.resizeItem(layout, id, w, h, userCatalog))
    }
- 
+
    function setConfig(id, patch) {
 +    if (parentManaged) return "managed"
      commit(HomeModel.setConfig(layout, id, patch, userCatalog))
    }
- 
+
    function openSettings(id) {
 +    if (parentManaged) return "managed"
      var found = HomeModel.findItem(layout, id)
      if (!found || found.item.kind !== "widget") return
      settingsId = id
-@@ -1042,6 +1113,7 @@
+@@ -1074,6 +1150,7 @@
    }
- 
+
    function openStyleMenu() {
 +    if (parentManaged) return "managed"
      // The desktop's long-press menu before the home screen covered it
      // (patches/omarchy/0005): Omarchy's Style menu, wallpaper and theme.
      Quickshell.execDetached(["omarchy-menu", "summon", "style"])
-@@ -1093,6 +1165,7 @@
+@@ -1125,6 +1202,7 @@
                              risks: info.caps ? info.caps.risks : [], approved: card.state === "ok" })
    }
    function showSheet(name) {
@@ -453,7 +460,7 @@
      if (["widgets", "apps", "pages", "create", ""].indexOf(String(name)) < 0) return "unknown"
      if (name === "create") { openCreate("create", ""); return sheet }
      setEditing(true); sheet = String(name); return sheet
-@@ -1116,13 +1189,13 @@
+@@ -1148,13 +1226,13 @@
               warnings: r.warnings, capabilities: r.manifest ? r.manifest.capabilities : [], undeclared: r.undeclared,
               hash: r.hash, dir: r.dir, placed: placed }
    }
@@ -471,24 +478,37 @@
        items: layout.pages.map(function(p) { return p.items.length }),
        missing: HomeModel.missingApps(layout, availableAppIds())
      })
-@@ -1298,7 +1371,7 @@
+@@ -1328,7 +1406,7 @@
          anchors.fill: pager
          z: 50
          home: root
 -        active: !root.editing && root.sheet === ""
 +        active: !root.parentManaged && !root.editing && root.sheet === ""
        }
- 
+
        // ---------- swipe up anywhere: the app drawer, with the finger
-@@ -1474,6 +1547,7 @@
- 
+@@ -1424,7 +1502,11 @@
+     width: pager.width
+     height: pager.height
+
+-    readonly property var items: root.viewLayout.pages[index] ? root.viewLayout.pages[index].items : []
++    readonly property var items: {
++      var all = root.viewLayout.pages[index] ? root.viewLayout.pages[index].items : []
++      if (!parentUiPolicy.applicationAllowlistActive) return all
++      return all.filter(function(item) { return item.kind !== "app" || parentUiPolicy.allowsApplication(item.app) })
++    }
+     readonly property int columns: root.viewLayout.grid.columns
+     readonly property int rows: root.viewLayout.grid.rows
+     readonly property real cellW: width / columns
+@@ -1505,6 +1587,7 @@
+
      readonly property var limits: HomeModel.sizeLimits(modelData, root.viewLayout.grid, root.userCatalog)
      readonly property bool isUser: isWidget && HomeModel.isUserType(modelData.type)
 +    readonly property bool parentBlockedWidget: root.parentManaged && cell.isWidget && (cell.isUser || HomeModel.isOwlType(cell.modelData.type))
      // Someone can see this cell's widget (Home's pageShown).
      readonly property bool shown: root.pageShown(owner.index)
      x: modelData.x * owner.cellW + dragX
-@@ -1521,9 +1595,10 @@
+@@ -1552,9 +1635,10 @@
          maskThresholdMin: 0.5
          maskSpreadAtMin: 1.0
        }
@@ -502,7 +522,7 @@
          : cell.isUser ? Qt.resolvedUrl("UserWidgetCell.qml")
          : cell.isWidget ? Qt.resolvedUrl(cell.modelData.type.charAt(0).toUpperCase() + cell.modelData.type.slice(1) + "Widget.qml")
          : Qt.resolvedUrl("AppTile.qml")
-@@ -1534,6 +1609,18 @@
+@@ -1565,6 +1649,18 @@
          // Widgets stop their timers while nobody can see them.
          if ("shown" in item) item.shown = Qt.binding(function() { return cell.shown })
        }
@@ -519,13 +539,13 @@
 +      font.pixelSize: Readable.px(Style.font.caption)
 +      wrapMode: Text.Wrap
      }
- 
+
      // ---------- edit mode
 --- a/usr/share/omamobile/shell/plugins/omamobile.home/CommandWidget.qml
 +++ b/usr/share/omamobile/shell/plugins/omamobile.home/CommandWidget.qml
 @@ -16,6 +16,8 @@
    id: widget
- 
+
    property var home: null
 +  readonly property bool parentManaged: !home || home.parentManaged !== false
 +  onParentManagedChanged: if (parentManaged && proc) proc.running = false
@@ -534,29 +554,29 @@
    // Someone can see it (set by Home.qml): its timers wait while not.
 @@ -42,6 +44,7 @@
    }
- 
+
    function run(force) {
 +    if (parentManaged) return false
      if (!command || proc.running) return
      var c = home ? home.widgetCache(entry.id) : null
      if (!force && c && c.key === command && (interval === 0 || Date.now() - c.at < interval * 1000)) return
 @@ -53,12 +56,12 @@
- 
+
    onCommandChanged: run(false)
    Component.onCompleted: run(false)
 -  Timer { interval: Math.max(30, widget.interval) * 1000; repeat: true; running: widget.shown && widget.interval > 0 && !!widget.command; onTriggered: widget.run(true) }
 +  Timer { interval: Math.max(30, widget.interval) * 1000; repeat: true; running: !widget.parentManaged && widget.shown && widget.interval > 0 && !!widget.command; onTriggered: widget.run(true) }
    // Shown again: run(false) runs only when the last output is older than the interval.
    onShownChanged: if (shown) run(false)
- 
+
    readonly property string title: String(config.title || "")
 -  readonly property string body: command ? HomeModel.commandText(output, 12) : String(config.text || "")
 +  readonly property string body: parentManaged ? String(config.text || "Managed by your parent") : command ? HomeModel.commandText(output, 12) : String(config.text || "")
- 
+
    Column {
      anchors.fill: parent
 @@ -96,8 +99,9 @@
- 
+
    MouseArea {
      anchors.fill: parent
 -    enabled: !widget.editing
@@ -569,7 +589,7 @@
 --- a/usr/share/omamobile/shell/plugins/omamobile.home/WidgetHost.qml
 +++ b/usr/share/omamobile/shell/plugins/omamobile.home/WidgetHost.qml
 @@ -15,6 +15,8 @@
- 
+
    // Set by Home.qml.
    property var home: null
 +  readonly property bool parentManaged: !home || home.parentManaged !== false
@@ -583,9 +603,9 @@
    readonly property string timeFormat: home ? home.systemTimeFormat : "HH:mm"
 -  readonly property bool canRunCommands: capabilities.indexOf("commands") >= 0
 +  readonly property bool canRunCommands: !parentManaged && capabilities.indexOf("commands") >= 0
- 
+
    // ---------- settings and cache
- 
+
    function saveSettings(patch) {
 +    if (parentManaged) return false
      if (home && instanceId) home.setConfig(instanceId, patch || {})
@@ -631,16 +651,16 @@
 --- a/usr/share/omamobile/shell/plugins/omamobile.home/OwlPhoneHost.qml
 +++ b/usr/share/omamobile/shell/plugins/omamobile.home/OwlPhoneHost.qml
 @@ -21,6 +21,7 @@
- 
+
    // Set by Home.qml.
    property var home: null
 +  readonly property bool parentManaged: !home || home.parentManaged !== false
    readonly property string stateDir: (Quickshell.env("XDG_STATE_HOME") || Quickshell.env("HOME") + "/.local/state") + "/omamobile/owl"
- 
+
    // ---------------------------------------------------------------- policy
 @@ -44,6 +45,7 @@
    property int streams: 0
- 
+
    function runSource(widget, spec, arg, headers, done) {
 +    if (parentManaged) return null
      if (spec.kind === "http") {
@@ -648,7 +668,7 @@
        return host.get(arg, headers, Phone.sourceLimits(spec, false).timeout, spec, done)
 @@ -57,17 +59,19 @@
    }
- 
+
    function command(widget, text, seconds, done) {
 +    if (parentManaged) return null
      const proc = processComponent.createObject(host, {
@@ -661,7 +681,7 @@
      proc.running = true
      return { stop: function() { proc.stop() } }
    }
- 
+
    function get(url, headers, seconds, spec, done) {
 +    if (parentManaged) return null
      const xhr = new XMLHttpRequest()
@@ -669,7 +689,7 @@
      const timer = timerComponent.createObject(host, { interval: seconds * 1000 })
 @@ -110,6 +114,7 @@
    }
- 
+
    function readFile(path, done) {
 +    if (parentManaged) return null
      const p = String(path).indexOf("~/") === 0 ? Quickshell.env("HOME") + String(path).slice(1) : String(path)
@@ -692,7 +712,7 @@
      const view = watchComponent.createObject(host, { path: p })
      view.changedText = function(t) { onText(String(t).slice(0, Phone.LIMITS.bodyBytes)) }
 @@ -144,8 +151,10 @@
- 
+
    // A Terminal node's session (owl/OwlTerminal.qml).
    function terminalFor(widget) {
 +    if (parentManaged) return null
@@ -720,21 +740,21 @@
      if (now - (host.lastAction[key] || 0) < Phone.LIMITS.actionGap * 1000) {
 @@ -239,18 +250,20 @@
    }
- 
+
    function runInto(widget, text, done) {
 +    if (parentManaged) return null
      if (host.usesNetwork(text) && !host.networkAllowed(widget)) { widget.report("run: the internet is off for this widget"); return }
      host.command(widget, text, Phone.LIMITS.timeoutMax, function(r) { done(String(r.out || "").replace(/\s+$/, "")) })
    }
- 
+
    // Every phone action starts here: tests replace it to see the argv.
 -  property var execute: function(argv) { if (argv) Quickshell.execDetached(argv) }
 +  property var execute: function(argv) { if (!host.parentManaged && argv) Quickshell.execDetached(argv) }
- 
+
    // ---------------------------------------------------------------- state and errors
- 
+
    function statePath(key) { return host.stateDir + "/" + key.replace(/[^A-Za-z0-9._-]/g, "_") + ".json" }
- 
+
    function loadState(key) {
 +    if (parentManaged) return ({})
      const view = stateComponent.createObject(host, { path: host.statePath(key) })
@@ -742,7 +762,7 @@
      try { data = JSON.parse(view.text() || "{}") || {} } catch (e) { data = {} }
 @@ -259,6 +272,7 @@
    }
- 
+
    function saveState(key, data) {
 +    if (parentManaged) return null
      host.ensureDir()
@@ -757,7 +777,7 @@
      console.warn("omamobile.home: owl " + widget.stateKey + ": " + message)
      host.ensureDir()
 @@ -279,6 +294,7 @@
- 
+
    property bool madeDir: false
    function ensureDir() {
 +    if (parentManaged) return null
@@ -766,7 +786,7 @@
      Quickshell.execDetached(["mkdir", "-p", host.stateDir + "/errors"])
 @@ -287,7 +303,13 @@
    // ---------------------------------------------------------------- parts
- 
+
    property Component processComponent: Component {
 -    BoundedProcess { }
 +    BoundedProcess {
@@ -777,7 +797,7 @@
 +      }
 +    }
    }
- 
+
    property Component timerComponent: Component { Timer { } }
 @@ -297,8 +319,18 @@
        id: streamProc
@@ -816,11 +836,11 @@
 +      onExited: if (!host.parentManaged && termProc.ended) termProc.ended()
      }
    }
- 
+
 --- a/usr/share/omamobile/shell/plugins/omamobile.home/UserWidgetCell.qml
 +++ b/usr/share/omamobile/shell/plugins/omamobile.home/UserWidgetCell.qml
 @@ -18,6 +18,8 @@
- 
+
    // Set by Home.qml's cell, like every widget.
    property var home: null
 +  readonly property bool parentManaged: !home || home.parentManaged !== false
@@ -834,7 +854,7 @@
    readonly property var manifest: record && record.manifest ? record.manifest : null
 -  readonly property string url: card.state === "ok" ? card.url : ""
 +  readonly property string url: !parentManaged && card.state === "ok" ? card.url : ""
- 
+
    property var component: null
    property string builtUrl: ""
 @@ -54,7 +56,7 @@
@@ -876,7 +896,7 @@
 --- a/usr/share/omamobile/shell/plugins/omamobile.home/OwlCell.qml
 +++ b/usr/share/omamobile/shell/plugins/omamobile.home/OwlCell.qml
 @@ -20,6 +20,7 @@
- 
+
    // Set by Home.qml's cell, like every widget.
    property var home: null
 +  readonly property bool parentManaged: !home || home.parentManaged !== false
@@ -890,9 +910,9 @@
 -  readonly property bool running: owlCell.card.state === "ok"
 +  readonly property bool running: !parentManaged && owlCell.card.state === "ok"
    readonly property real dp: owlCell.home ? owlCell.home.owlDp : 1
- 
+
    Owl.OwlWidget {
-@@ -102,7 +103,7 @@
+@@ -114,7 +115,7 @@
      monoFamily: Style.font.family
      iconFamily: Style.font.family
      homeDir: owlCell.home ? owlCell.home.homeDir : ""
@@ -901,16 +921,16 @@
      onHandlerRun: function(handler, args) {
        // A finger on the widget: its animation runs at the touch rate a moment.
        if (owlCell.home) owlCell.home.owlScheduler.touched()
-@@ -146,7 +147,7 @@
+@@ -158,7 +159,7 @@
    }
- 
+
    // Opens the widget's screen, as its own screen() does (tests, IPC).
 -  function openScreen() { owl.openScreen() }
 +  function openScreen() { if (parentManaged) return "managed"; owl.openScreen() }
- 
+
    // ---------- the scheduler and the crash guard
- 
-@@ -247,7 +248,7 @@
+
+@@ -259,7 +260,7 @@
    MouseArea {
      anchors.fill: parent
      visible: owlCell.showsCard
