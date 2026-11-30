@@ -9,6 +9,7 @@ import vm from 'node:vm'
 const path = process.env.OMAMOBILE_MANAGED_UI_BUNDLE
 assert.ok(path, 'Set OMAMOBILE_MANAGED_UI_BUNDLE to the JSON produced by managed-ui.py build')
 const bundle = JSON.parse(readFileSync(path, 'utf8'))
+export const baseline = bundle.baseline
 
 export function source(path) {
   const entry = bundle.files.find(file => file.path === 'usr/share/' + path)
