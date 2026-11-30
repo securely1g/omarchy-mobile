@@ -1,4 +1,4 @@
-"""Exercise the managed and stock refresh paths against both supported baselines."""
+"""Exercise the managed and stock refresh paths on Omarchy 4.5.0."""
 import fcntl
 import json
 import os
@@ -43,7 +43,6 @@ class RefreshFixture:
             "/" + visibility.DEFAULTS: self.managed,
         }
         original = fixture.read_bytes()
-        self.runs_mise = b'bash "$OMARCHY_PATH/install/user/mise.sh"' in original
         source = visibility.patched_refresh(original).decode()
         for old, new in replacements.items():
             source = source.replace(old, str(new))
@@ -82,7 +81,9 @@ class RefreshFixture:
         write_trusted(self.helper, """def valid_ui_policy(value):
     if not isinstance(value, dict) or value.get("version") != 1 or type(value.get("locked")) is not bool:
         return False
-    if value.keys() - {"version", "locked", "allowedDesktopIds", "omamobile.quicksettings"}:
+    if value.keys() - {"version", "locked", "allowedDesktopIds", "omamobile.quicksettings", "screenTime"}:
+        return False
+    if "screenTime" in value and not isinstance(value["screenTime"], dict):
         return False
     if value.get("omamobile.quicksettings", {}) not in ({}, {"tiles": {"dnd": {"toggle": "block"}}}):
         return False
@@ -113,130 +114,142 @@ class LauncherTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             visibility.entries(["missing.desktop"], system, local, user, templates, "home/mobile")
 
-    def test_refresh_rejects_unknown_original(self):
-        with self.assertRaisesRegex(ValueError, "Unqualified"):
-            visibility.patched_refresh(b"unexpected command")
+    def test_refresh_rejects_modified_original(self):
+        original = (HERE / "fixtures/refresh-4.5.0").read_bytes()
+        with self.assertRaisesRegex(ValueError, r"expected the Omarchy 4\.5\.0 original"):
+            visibility.patched_refresh(original + b"\n")
 
-
-    def fixtures(self):
-        for fixture in sorted((HERE / "fixtures").iterdir()):
-            directory = tempfile.TemporaryDirectory()
-            self.addCleanup(directory.cleanup)
-            yield fixture.name, RefreshFixture(Path(directory.name), fixture)
+    def fixture(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        return RefreshFixture(Path(directory.name), HERE / "fixtures/refresh-4.5.0")
 
     def assert_refreshes(self, fixture):
         result = fixture.run()
         self.assertEqual(result.returncode, 0, result.stderr)
 
     def test_unenrolled_refresh_keeps_stock_templates_and_finishes(self):
-        for _, f in self.fixtures():
-            f.set_apps("camera.desktop")
-            self.assert_refreshes(f)
-            self.assertEqual((f.apps / "music.desktop").read_text(), "stock")
-            self.assertEqual((f.apps / "Alacritty.desktop").read_text(), "stock terminal")
-            self.assertTrue((f.root / "db-updated").is_file())
-            self.assertEqual((f.root / "mise-ran").exists(), f.runs_mise)
-            f.profile.write_text("{}")
-            self.assertNotEqual(f.run().returncode, 0)
-            self.assertEqual((f.apps / "music.desktop").read_text(), "stock")
+        f = self.fixture()
+        f.set_apps("camera.desktop")
+        self.assert_refreshes(f)
+        self.assertEqual((f.apps / "music.desktop").read_text(), "stock")
+        self.assertEqual((f.apps / "Alacritty.desktop").read_text(), "stock terminal")
+        self.assertTrue((f.root / "db-updated").is_file())
+        self.assertTrue((f.root / "mise-ran").is_file())
+        f.profile.write_text("{}")
+        self.assertNotEqual(f.run().returncode, 0)
+        self.assertEqual((f.apps / "music.desktop").read_text(), "stock")
 
     def test_locked_refresh_uses_live_ids_and_exact_system_commands(self):
-        for _, f in self.fixtures():
-            f.enroll()
-            write_trusted(f.local / "music.desktop", f.app.format(command="untrusted"))
-            f.apps.mkdir(parents=True)
-            other = f.apps / "other.desktop"
-            other.write_text(f.app.format(command="user-only"))
-            f.set_apps("music.desktop")
-            self.assert_refreshes(f)
-            music, camera = (f.apps / "music.desktop"), (f.apps / "camera.desktop")
-            self.assertIn("Exec=music %U", music.read_text())
-            self.assertIn("Hidden=true", other.read_text())
-            self.assertIn("Hidden=true", camera.read_text())
-            f.set_apps("camera.desktop")
-            self.assert_refreshes(f)
-            self.assertIn("Hidden=true", music.read_text())
-            self.assertIn("Exec=camera %U", camera.read_text())
-            self.assertTrue((f.root / "db-updated").is_file())
-            self.assertEqual((f.root / "mise-ran").exists(), f.runs_mise)
+        f = self.fixture()
+        f.enroll()
+        write_trusted(f.local / "music.desktop", f.app.format(command="untrusted"))
+        f.apps.mkdir(parents=True)
+        other = f.apps / "other.desktop"
+        other.write_text(f.app.format(command="user-only"))
+        f.set_apps("music.desktop")
+        self.assert_refreshes(f)
+        music, camera = (f.apps / "music.desktop"), (f.apps / "camera.desktop")
+        self.assertIn("Exec=music %U", music.read_text())
+        self.assertIn("Hidden=true", other.read_text())
+        self.assertIn("Hidden=true", camera.read_text())
+        f.set_apps("camera.desktop")
+        self.assert_refreshes(f)
+        self.assertIn("Hidden=true", music.read_text())
+        self.assertIn("Exec=camera %U", camera.read_text())
+        self.assertTrue((f.root / "db-updated").is_file())
+        self.assertTrue((f.root / "mise-ran").is_file())
+
+    def test_launcher_refresh_preserves_the_screen_time_section(self):
+        f = self.fixture()
+        f.enroll()
+        doc = f.set_apps("camera.desktop")
+        doc["screenTime"] = {"version": 1, "device": "example-phone", "enabled": True,
+                             "timezone": "Etc/UTC", "blockedWindow": {"start": "22:30", "end": "07:00"},
+                             "revision": 4, "override": None}
+        write_trusted(f.policy, json.dumps(doc))
+        self.assert_refreshes(f)
+        self.assertIn("Exec=camera %U", (f.apps / "camera.desktop").read_text())
+        self.assertIn("Hidden=true", (f.apps / "music.desktop").read_text())
+        self.assertEqual(json.loads(f.policy.read_text()), doc)
 
     def test_queued_refresh_reads_policy_after_previous_refresh_releases_the_directory(self):
-        for _, f in self.fixtures():
-            f.enroll()
-            f.set_apps("music.desktop")
-            self.assert_refreshes(f)
-            # Announce arrival at the actual lock. This distinguishes a queued
-            # process from one still starting up independently of machine load.
-            source = f.script.read_text().replace("        fcntl.flock(",
-                        '        print("waiting", flush=True)\n        fcntl.flock(')
-            f.script.write_text(source)
-            descriptor = os.open(f.apps, os.O_RDONLY | os.O_DIRECTORY)
-            try:
-                fcntl.flock(descriptor, fcntl.LOCK_EX)
-                with subprocess.Popen(["bash", str(f.script)], env=f.env,
-                                      stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True) as child:
-                    try:
-                        self.assertEqual(child.stdout.readline().strip(), "waiting")
-                        f.set_apps("camera.desktop")
-                    finally:
-                        fcntl.flock(descriptor, fcntl.LOCK_UN)
-                    _, errors = child.communicate(timeout=5)
-                    self.assertEqual(child.returncode, 0, errors)
-            finally:
-                os.close(descriptor)
-            self.assertIn("Hidden=true", (f.apps / "music.desktop").read_text())
-            self.assertIn("Exec=camera %U", (f.apps / "camera.desktop").read_text())
+        f = self.fixture()
+        f.enroll()
+        f.set_apps("music.desktop")
+        self.assert_refreshes(f)
+        # Announce arrival at the actual lock. This distinguishes a queued
+        # process from one still starting up independently of machine load.
+        source = f.script.read_text().replace("        fcntl.flock(",
+                    '        print("waiting", flush=True)\n        fcntl.flock(')
+        f.script.write_text(source)
+        descriptor = os.open(f.apps, os.O_RDONLY | os.O_DIRECTORY)
+        try:
+            fcntl.flock(descriptor, fcntl.LOCK_EX)
+            with subprocess.Popen(["bash", str(f.script)], env=f.env,
+                                  stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True) as child:
+                try:
+                    self.assertEqual(child.stdout.readline().strip(), "waiting")
+                    f.set_apps("camera.desktop")
+                finally:
+                    fcntl.flock(descriptor, fcntl.LOCK_UN)
+                _, errors = child.communicate(timeout=5)
+                self.assertEqual(child.returncode, 0, errors)
+        finally:
+            os.close(descriptor)
+        self.assertIn("Hidden=true", (f.apps / "music.desktop").read_text())
+        self.assertIn("Exec=camera %U", (f.apps / "camera.desktop").read_text())
 
     def test_unlocked_and_old_policies_restore_image_masks(self):
-        for _, f in self.fixtures():
-            f.enroll()
-            f.set_apps("camera.desktop")
-            self.assert_refreshes(f)
-            camera = f.apps / "camera.desktop"
-            self.assertIn("Hidden=false", camera.read_text())
-            f.set_apps("camera.desktop", locked=False)
-            self.assert_refreshes(f)
-            self.assertIn("Hidden=true", camera.read_text())
-            music = f.apps / "music.desktop"
-            self.assertEqual(music.read_bytes(), (f.managed / "music.desktop").read_bytes())
-            write_trusted(f.policy, '{"version":1,"locked":true}')
-            f.helper.unlink()
-            self.assert_refreshes(f)
-            self.assertIn("Hidden=true", camera.read_text())
-            f.policy.unlink()
-            self.assertNotEqual(f.run().returncode, 0)
-            f.receipt.unlink()
-            self.assert_refreshes(f)
-            self.assertEqual(music.read_bytes(), (f.managed / "music.desktop").read_bytes())
+        f = self.fixture()
+        f.enroll()
+        f.set_apps("camera.desktop")
+        self.assert_refreshes(f)
+        camera = f.apps / "camera.desktop"
+        self.assertIn("Hidden=false", camera.read_text())
+        f.set_apps("camera.desktop", locked=False)
+        self.assert_refreshes(f)
+        self.assertIn("Hidden=true", camera.read_text())
+        music = f.apps / "music.desktop"
+        self.assertEqual(music.read_bytes(), (f.managed / "music.desktop").read_bytes())
+        write_trusted(f.policy, '{"version":1,"locked":true}')
+        f.helper.unlink()
+        self.assert_refreshes(f)
+        self.assertIn("Hidden=true", camera.read_text())
+        f.policy.unlink()
+        self.assertNotEqual(f.run().returncode, 0)
+        f.receipt.unlink()
+        self.assert_refreshes(f)
+        self.assertEqual(music.read_bytes(), (f.managed / "music.desktop").read_bytes())
 
     def test_refuses_invalid_docs_missing_untrusted_sources_and_protected_apps(self):
-        for _, f in self.fixtures():
-            f.enroll()
-            f.set_apps("camera.desktop")
-            self.assert_refreshes(f)
-            music = f.apps / "music.desktop"
-            doc = f.set_apps("music.desktop")
-            for bad in ("[", "{}", json.dumps(dict(doc, allowedDesktopIds=[])),
-                        json.dumps(dict(doc, allowedDesktopIds=["../music.desktop"])),
-                        json.dumps(dict(doc, allowedDesktopIds=["music.desktop"] * 2)),
-                        json.dumps(dict(doc, allowedDesktopIds=["missing.desktop"])),
-                        json.dumps(dict(doc, unrelated=True)),
-                        json.dumps(doc | {"omamobile.quicksettings": {"unexpected": True}})):
-                write_trusted(f.policy, bad)
-                self.assertNotEqual(f.run().returncode, 0)
-                self.assertIn("Hidden=true", music.read_text())
-                self.assertIn("Hidden=true", (f.apps / "camera.desktop").read_text())
-            f.set_apps("music.desktop")
-            for extra in ("Terminal=true", "OnlyShowIn=XFCE;", "NotShowIn=KDE;"):
-                write_trusted(f.system / "music.desktop", f.app.format(command="music") + extra + "\n")
-                self.assertNotEqual(f.run().returncode, 0)
-            write_trusted(f.system / "music.desktop", f.app.format(command="music"))
-            f.policy.chmod(0o666)
-            self.assertNotEqual(f.run().returncode, 0)
-            f.policy.chmod(0o644)
-            f.helper.unlink()
+        f = self.fixture()
+        f.enroll()
+        f.set_apps("camera.desktop")
+        self.assert_refreshes(f)
+        music = f.apps / "music.desktop"
+        doc = f.set_apps("music.desktop")
+        for bad in ("[", "{}", json.dumps(dict(doc, allowedDesktopIds=[])),
+                    json.dumps(dict(doc, allowedDesktopIds=["../music.desktop"])),
+                    json.dumps(dict(doc, allowedDesktopIds=["music.desktop"] * 2)),
+                    json.dumps(dict(doc, allowedDesktopIds=["missing.desktop"])),
+                    json.dumps(dict(doc, unrelated=True)),
+                    json.dumps(doc | {"omamobile.quicksettings": {"unexpected": True}})):
+            write_trusted(f.policy, bad)
             self.assertNotEqual(f.run().returncode, 0)
             self.assertIn("Hidden=true", music.read_text())
+            self.assertIn("Hidden=true", (f.apps / "camera.desktop").read_text())
+        f.set_apps("music.desktop")
+        for extra in ("Terminal=true", "OnlyShowIn=XFCE;", "NotShowIn=KDE;"):
+            write_trusted(f.system / "music.desktop", f.app.format(command="music") + extra + "\n")
+            self.assertNotEqual(f.run().returncode, 0)
+        write_trusted(f.system / "music.desktop", f.app.format(command="music"))
+        f.policy.chmod(0o666)
+        self.assertNotEqual(f.run().returncode, 0)
+        f.policy.chmod(0o644)
+        f.helper.unlink()
+        self.assertNotEqual(f.run().returncode, 0)
+        self.assertIn("Hidden=true", music.read_text())
 
 
 if __name__ == "__main__":

@@ -9,16 +9,13 @@ RUNTIME = Path(__file__).with_name("refresh.py")
 desktop = run_path(str(RUNTIME))["desktop"]
 REFRESH = "usr/bin/omarchy-refresh-applications"
 DEFAULTS = "usr/share/omamobile/managed-launchers/refresh"
-QUALIFIED = {
-    "38828b969c10f48c426754d7b70a3d5fcefe9fb912e7e0b320da180a7d0ed67c",
-    "8d6da817fe7312ee4d0959e04014cac915fd13beb72d5aeef844fb5b5f6abac1",
-}
+OMARCHY_450_REFRESH_SHA256 = "38828b969c10f48c426754d7b70a3d5fcefe9fb912e7e0b320da180a7d0ed67c"
 
 
 def patched_refresh(original):
-    """Apply the managed refresh patch only to a supported stock command."""
-    if hashlib.sha256(original).hexdigest() not in QUALIFIED:
-        raise ValueError("Unqualified Omarchy launcher refresh command")
+    """Prepare the managed refresh command from the Omarchy 4.5.0 original."""
+    if hashlib.sha256(original).hexdigest() != OMARCHY_450_REFRESH_SHA256:
+        raise ValueError("Unqualified launcher refresh command: expected the Omarchy 4.5.0 original")
     patch = Path(__file__).with_name("refresh.patch")
     with tempfile.TemporaryDirectory() as work:
         path = Path(work) / "omarchy-refresh-applications"

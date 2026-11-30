@@ -7,11 +7,10 @@ stay available as trusted sources.
 
 During provisioning, call `visibility.patched_refresh` on the stock
 `/usr/bin/omarchy-refresh-applications` and install the returned bytes. The
-builder checks the original command against the qualified Omarchy 4.0.6 and
-4.5.0 hashes. It embeds the Python refresh code in that command, so the image
+builder checks the original command against its Omarchy 4.5.0 hash.
+It embeds the Python refresh code in that command, so the image
 receipt covers the code that runs at login. On ordinary systems the stock
-launcher copies, optional terminal entry, database update and baseline-specific
-setup still run.
+launcher copies, optional terminal entry, database update and mise setup still run.
 
 ## Application policy
 
@@ -44,4 +43,5 @@ defaults until it enrolls the managed UI. After UI enrollment, deleting the
 parent policy causes the refresh to fail closed.
 
 Run `python3 -B -m unittest discover -s packages/omamobile-omarchy/managed-launcher/tests`
-to exercise the stock and managed refresh commands on both baselines.
+to exercise the stock and managed refresh paths on Omarchy 4.5.0 and verify
+that changing even one byte of the stock refresh command makes the build fail.
