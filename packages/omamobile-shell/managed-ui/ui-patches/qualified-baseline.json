@@ -24,5 +24,12 @@
     "usr/share/omarchy/shell/services/AppLibrary.qml": "a3febeeb56514b861240c017b8beea44976fe80bdafde5f6f8ec04a79e76444f",
     "usr/share/omarchy/shell/services/PluginRegistry.qml": "3acf0f442fd8da5b9acd1eaf4cd19b7617cbe22d29bedb22e5a3bd527a8421d1",
     "usr/share/omarchy/shell/shell.qml": "d6d99af10ca020ca2c578bc7f67bf674d954efc206012a71af6769c662c37c37"
+  },
+  "mobile_shell_variants": {
+    "0.2.158.8": {
+      "usr/share/omamobile/shell/plugins/omamobile.launcher/Launcher.qml": "b75eb808ef5ba0982b68ce7b421faf78d85f3c315e1728768c86401f9b250e91",
+      "usr/share/omamobile/shell/plugins/omamobile.quicksettings/BluetoothPanel.qml": "34653318162ad6c72b278bdce6b87a1b86ed24a0203ec072a1d8a89bb1f2be59",
+      "usr/share/omamobile/shell/plugins/omamobile.quicksettings/QuickSettings.qml": "75a2d90870d226fe12bb83d68d7fdb84256a092799bb66b943a853c76f1bc0d7"
+    }
   }
 }
