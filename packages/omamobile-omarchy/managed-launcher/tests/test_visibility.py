@@ -1,4 +1,6 @@
 """Exercise the managed and stock refresh paths against both supported baselines."""
+import fcntl
+import json
 import os
 from pathlib import Path
 import subprocess
@@ -9,6 +11,89 @@ import unittest
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parent))
 import visibility
+
+
+def write_trusted(path, content):
+    path.write_text(content)
+    path.chmod(0o644)
+
+
+class RefreshFixture:
+    app = "[Desktop Entry]\nType=Application\nName=App\nExec={command} %U\n"
+
+    def __init__(self, root, fixture):
+        self.root = root
+        self.profile = root / "image-profile.json"
+        self.policy = root / "parent-ui-policy.json"
+        self.receipt = root / "parent-ui-install.json"
+        self.managed = root / "managed"
+        self.system = root / "system"
+        self.local = root / "local"
+        self.helper = root / "installed-ui-validator"
+        self.script = root / "refresh"
+        self.apps = root / ".local/share/applications"
+        self.stock = root / "omarchy/applications"
+        replacements = {
+            "/etc/omamobile/image-profile.json": self.profile,
+            "/etc/omamobile/parent-ui-policy.json": self.policy,
+            "/etc/omamobile/parent-ui-install.json": self.receipt,
+            "/usr/local/libexec/omarch-phone-managed-ui": self.helper,
+            "/usr/share/applications": self.system,
+            "/usr/local/share/applications": self.local,
+            "/" + visibility.DEFAULTS: self.managed,
+        }
+        original = fixture.read_bytes()
+        self.runs_mise = b'bash "$OMARCHY_PATH/install/user/mise.sh"' in original
+        source = visibility.patched_refresh(original).decode()
+        for old, new in replacements.items():
+            source = source.replace(old, str(new))
+        self.script.write_text(source.replace("TRUSTED_UID = 0", "TRUSTED_UID = " + str(os.getuid())))
+        self.stock.mkdir(parents=True)
+        (self.stock / "music.desktop").write_text("stock")
+        (self.stock.parent / "default/alacritty").mkdir(parents=True)
+        (self.stock.parent / "default/alacritty/Alacritty.desktop").write_text("stock terminal")
+        (self.stock.parent / "install/user").mkdir(parents=True)
+        (self.stock.parent / "install/user/mise.sh").write_text('touch "$HOME/mise-ran"\n')
+        commands = root / "bin"
+        commands.mkdir()
+        for cmd, action in (("update-desktop-database", 'touch "$HOME/db-updated"'),
+                            ("omarchy-cmd-present", "exit 0")):
+            stub = commands / cmd
+            stub.write_text("#!/bin/sh\n" + action + "\n")
+            stub.chmod(0o755)
+        self.env = dict(os.environ, HOME=str(root), OMARCHY_PATH=str(self.stock.parent),
+                        PATH=str(commands) + ":" + os.environ["PATH"])
+
+    def run(self):
+        return subprocess.run(["bash", str(self.script)], env=self.env, capture_output=True, text=True)
+
+    def enroll(self):
+        self.profile.write_text("{}")
+        self.receipt.write_text("{}")
+        self.managed.mkdir()
+        self.system.mkdir()
+        self.local.mkdir()
+        for name in ("music", "camera"):
+            write_trusted(self.system / (name + ".desktop"), self.app.format(command=name))
+        write_trusted(self.managed / "music.desktop", self.app.format(command="signed-music"))
+        write_trusted(self.local / "camera.desktop", self.app.format(command="camera") + "Hidden=true\n")
+        # Stub for a separately installed Shell schema. Only this component
+        # can know whether the other sections of a shared policy are valid.
+        write_trusted(self.helper, """def valid_ui_policy(value):
+    if not isinstance(value, dict) or value.get("version") != 1 or type(value.get("locked")) is not bool:
+        return False
+    if value.keys() - {"version", "locked", "allowedDesktopIds", "omamobile.quicksettings"}:
+        return False
+    if value.get("omamobile.quicksettings", {}) not in ({}, {"tiles": {"dnd": {"toggle": "block"}}}):
+        return False
+    return value.get("allowedDesktopIds") in (None, ["music.desktop"], ["camera.desktop"], ["missing.desktop"])
+""")
+
+    def set_apps(self, *ids, locked=True):
+        value = {"version": 1, "locked": locked, "allowedDesktopIds": list(ids),
+                 "omamobile.quicksettings": {"tiles": {"dnd": {"toggle": "block"}}}}
+        write_trusted(self.policy, json.dumps(value))
+        return value
 
 
 class LauncherTests(unittest.TestCase):
@@ -28,39 +113,130 @@ class LauncherTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             visibility.entries(["missing.desktop"], system, local, user, templates, "home/mobile")
 
-    def test_real_refresh_retains_stock_behavior_and_uses_managed_defaults(self):
-        for fixture in sorted((HERE / "fixtures").iterdir()):
-            with self.subTest(baseline=fixture.name), tempfile.TemporaryDirectory() as folder:
-                root = Path(folder)
-                profile = root / "image-profile.json"
-                managed = root / "managed"
-                patched = visibility.patched_refresh(fixture.read_bytes()).decode()
-                script = root / "refresh"
-                script.write_text(patched.replace("/etc/omamobile/image-profile.json", str(profile))
-                                  .replace("/" + visibility.DEFAULTS, str(managed)))
-                stock = root / "omarchy/applications"
-                stock.mkdir(parents=True)
-                (stock / "music.desktop").write_text("stock")
-                bin_dir = root / "bin"
-                bin_dir.mkdir()
-                for cmd, status in (("update-desktop-database", 0), ("omarchy-cmd-present", 1)):
-                    stub = bin_dir / cmd
-                    stub.write_text(f"#!/bin/sh\nexit {status}\n")
-                    stub.chmod(0o755)
-                env = dict(os.environ, HOME=str(root), OMARCHY_PATH=str(stock.parent),
-                           PATH=str(bin_dir) + ":" + os.environ["PATH"])
-                run = lambda: subprocess.run(["bash", str(script)], env=env, capture_output=True)
-                self.assertEqual(run().returncode, 0)
-                result = root / ".local/share/applications/music.desktop"
-                self.assertEqual(result.read_text(), "stock")
-                profile.write_text("{}")
-                self.assertNotEqual(run().returncode, 0)
-                managed.mkdir()
-                (managed / "music.desktop").write_text("approved")
-                self.assertEqual(run().returncode, 0)
-                self.assertEqual(result.read_text(), "approved")
+    def test_refresh_rejects_unknown_original(self):
         with self.assertRaisesRegex(ValueError, "Unqualified"):
             visibility.patched_refresh(b"unexpected command")
+
+
+    def fixtures(self):
+        for fixture in sorted((HERE / "fixtures").iterdir()):
+            directory = tempfile.TemporaryDirectory()
+            self.addCleanup(directory.cleanup)
+            yield fixture.name, RefreshFixture(Path(directory.name), fixture)
+
+    def assert_refreshes(self, fixture):
+        result = fixture.run()
+        self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_unenrolled_refresh_keeps_stock_templates_and_finishes(self):
+        for _, f in self.fixtures():
+            f.set_apps("camera.desktop")
+            self.assert_refreshes(f)
+            self.assertEqual((f.apps / "music.desktop").read_text(), "stock")
+            self.assertEqual((f.apps / "Alacritty.desktop").read_text(), "stock terminal")
+            self.assertTrue((f.root / "db-updated").is_file())
+            self.assertEqual((f.root / "mise-ran").exists(), f.runs_mise)
+            f.profile.write_text("{}")
+            self.assertNotEqual(f.run().returncode, 0)
+            self.assertEqual((f.apps / "music.desktop").read_text(), "stock")
+
+    def test_locked_refresh_uses_live_ids_and_exact_system_commands(self):
+        for _, f in self.fixtures():
+            f.enroll()
+            write_trusted(f.local / "music.desktop", f.app.format(command="untrusted"))
+            f.apps.mkdir(parents=True)
+            other = f.apps / "other.desktop"
+            other.write_text(f.app.format(command="user-only"))
+            f.set_apps("music.desktop")
+            self.assert_refreshes(f)
+            music, camera = (f.apps / "music.desktop"), (f.apps / "camera.desktop")
+            self.assertIn("Exec=music %U", music.read_text())
+            self.assertIn("Hidden=true", other.read_text())
+            self.assertIn("Hidden=true", camera.read_text())
+            f.set_apps("camera.desktop")
+            self.assert_refreshes(f)
+            self.assertIn("Hidden=true", music.read_text())
+            self.assertIn("Exec=camera %U", camera.read_text())
+            self.assertTrue((f.root / "db-updated").is_file())
+            self.assertEqual((f.root / "mise-ran").exists(), f.runs_mise)
+
+    def test_queued_refresh_reads_policy_after_previous_refresh_releases_the_directory(self):
+        for _, f in self.fixtures():
+            f.enroll()
+            f.set_apps("music.desktop")
+            self.assert_refreshes(f)
+            # Announce arrival at the actual lock. This distinguishes a queued
+            # process from one still starting up independently of machine load.
+            source = f.script.read_text().replace("        fcntl.flock(",
+                        '        print("waiting", flush=True)\n        fcntl.flock(')
+            f.script.write_text(source)
+            descriptor = os.open(f.apps, os.O_RDONLY | os.O_DIRECTORY)
+            try:
+                fcntl.flock(descriptor, fcntl.LOCK_EX)
+                with subprocess.Popen(["bash", str(f.script)], env=f.env,
+                                      stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True) as child:
+                    try:
+                        self.assertEqual(child.stdout.readline().strip(), "waiting")
+                        f.set_apps("camera.desktop")
+                    finally:
+                        fcntl.flock(descriptor, fcntl.LOCK_UN)
+                    _, errors = child.communicate(timeout=5)
+                    self.assertEqual(child.returncode, 0, errors)
+            finally:
+                os.close(descriptor)
+            self.assertIn("Hidden=true", (f.apps / "music.desktop").read_text())
+            self.assertIn("Exec=camera %U", (f.apps / "camera.desktop").read_text())
+
+    def test_unlocked_and_old_policies_restore_image_masks(self):
+        for _, f in self.fixtures():
+            f.enroll()
+            f.set_apps("camera.desktop")
+            self.assert_refreshes(f)
+            camera = f.apps / "camera.desktop"
+            self.assertIn("Hidden=false", camera.read_text())
+            f.set_apps("camera.desktop", locked=False)
+            self.assert_refreshes(f)
+            self.assertIn("Hidden=true", camera.read_text())
+            music = f.apps / "music.desktop"
+            self.assertEqual(music.read_bytes(), (f.managed / "music.desktop").read_bytes())
+            write_trusted(f.policy, '{"version":1,"locked":true}')
+            f.helper.unlink()
+            self.assert_refreshes(f)
+            self.assertIn("Hidden=true", camera.read_text())
+            f.policy.unlink()
+            self.assertNotEqual(f.run().returncode, 0)
+            f.receipt.unlink()
+            self.assert_refreshes(f)
+            self.assertEqual(music.read_bytes(), (f.managed / "music.desktop").read_bytes())
+
+    def test_refuses_invalid_docs_missing_untrusted_sources_and_protected_apps(self):
+        for _, f in self.fixtures():
+            f.enroll()
+            f.set_apps("camera.desktop")
+            self.assert_refreshes(f)
+            music = f.apps / "music.desktop"
+            doc = f.set_apps("music.desktop")
+            for bad in ("[", "{}", json.dumps(dict(doc, allowedDesktopIds=[])),
+                        json.dumps(dict(doc, allowedDesktopIds=["../music.desktop"])),
+                        json.dumps(dict(doc, allowedDesktopIds=["music.desktop"] * 2)),
+                        json.dumps(dict(doc, allowedDesktopIds=["missing.desktop"])),
+                        json.dumps(dict(doc, unrelated=True)),
+                        json.dumps(doc | {"omamobile.quicksettings": {"unexpected": True}})):
+                write_trusted(f.policy, bad)
+                self.assertNotEqual(f.run().returncode, 0)
+                self.assertIn("Hidden=true", music.read_text())
+                self.assertIn("Hidden=true", (f.apps / "camera.desktop").read_text())
+            f.set_apps("music.desktop")
+            for extra in ("Terminal=true", "OnlyShowIn=XFCE;", "NotShowIn=KDE;"):
+                write_trusted(f.system / "music.desktop", f.app.format(command="music") + extra + "\n")
+                self.assertNotEqual(f.run().returncode, 0)
+            write_trusted(f.system / "music.desktop", f.app.format(command="music"))
+            f.policy.chmod(0o666)
+            self.assertNotEqual(f.run().returncode, 0)
+            f.policy.chmod(0o644)
+            f.helper.unlink()
+            self.assertNotEqual(f.run().returncode, 0)
+            self.assertIn("Hidden=true", music.read_text())
 
 
 if __name__ == "__main__":

@@ -1,11 +1,12 @@
 """Build opt-in XDG overrides for the Mobile launcher and Omarchy refresh."""
-import configparser
 import hashlib
-import io
+from runpy import run_path
 from pathlib import Path
 import subprocess
 import tempfile
 
+RUNTIME = Path(__file__).with_name("refresh.py")
+desktop = run_path(str(RUNTIME))["desktop"]
 REFRESH = "usr/bin/omarchy-refresh-applications"
 DEFAULTS = "usr/share/omamobile/managed-launchers/refresh"
 QUALIFIED = {
@@ -24,23 +25,11 @@ def patched_refresh(original):
         path.write_bytes(original)
         subprocess.run(["patch", "--batch", "--forward", "--fuzz=0", str(path), str(patch.resolve())],
                        check=True, capture_output=True)
-        return path.read_bytes()
-
-
-def desktop(raw, visible):
-    document = configparser.ConfigParser(interpolation=None, strict=True)
-    document.optionxform = str
-    document.read_string(raw.decode())
-    entry = document["Desktop Entry"]
-    if visible and (entry.get("Type") != "Application" or not entry.get("Exec")
-                    or entry.get("Terminal", "false").lower() == "true"
-                    or entry.get("OnlyShowIn") or entry.get("NotShowIn")):
-        raise ValueError("Allowed desktop ID requires an ordinary system application")
-    entry["Hidden"] = "false" if visible else "true"
-    entry["NoDisplay"] = "false" if visible else "true"
-    out = io.StringIO()
-    document.write(out, space_around_delimiters=False)
-    return out.getvalue().encode()
+        script = path.read_bytes()
+        marker = b"# @omamobile-managed-launcher-runtime@"
+        if script.count(marker) != 1:
+            raise ValueError("Missing managed launcher runtime insertion point")
+        return script.replace(marker, RUNTIME.read_bytes().rstrip())
 
 
 def entries(allowed, system, local, user, templates, user_home):

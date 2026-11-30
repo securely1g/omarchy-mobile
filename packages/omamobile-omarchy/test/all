@@ -39,7 +39,7 @@ done
 python3 -B test/managed-lock.py || fail "managed lock"
 pass "managed lock assets are shipped without enabling enrollment"
 
-for f in managed-launcher/visibility.py managed-launcher/refresh.patch; do
+for f in managed-launcher/visibility.py managed-launcher/refresh.py managed-launcher/refresh.patch; do
   cmp "$f" "$t/stage/usr/share/omamobile/omarchy/$f" || fail "managed launcher asset differs in package: $f"
 done
 python3 -B -m unittest discover -s managed-launcher/tests || fail "managed launcher refresh"
