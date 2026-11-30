@@ -329,7 +329,14 @@ f.clock.now=retry;f.ctx.tick();assert(f.ctx.checkOutstanding);
 ''')
 
 
-@unittest.skipUnless(BASELINE, "Set PHONE_LOCK_BASELINE to the captured stock shell")
+class BaselineSelectionTests(unittest.TestCase):
+    @unittest.skipUnless(os.environ.get("PHONE_LOCK_406_BASELINE"), "Set PHONE_LOCK_406_BASELINE to the old stock lock")
+    def test_rejects_stock_4_0_6(self):
+        with self.assertRaisesRegex(ValueError, r"Unqualified lock baseline: expected the Omarchy 4\.5\.0"):
+            native.build(os.environ["PHONE_LOCK_406_BASELINE"])
+
+
+@unittest.skipUnless(BASELINE, "Set PHONE_LOCK_BASELINE to the captured Omarchy 4.5.0 shell")
 class NativeOverlayTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
