@@ -39,6 +39,12 @@ done
 python3 -B test/managed-lock.py || fail "managed lock"
 pass "managed lock assets are shipped without enabling enrollment"
 
+for f in managed-launcher/visibility.py managed-launcher/refresh.py managed-launcher/refresh.patch; do
+  cmp "$f" "$t/stage/usr/share/omamobile/omarchy/$f" || fail "managed launcher asset differs in package: $f"
+done
+python3 -B -m unittest discover -s managed-launcher/tests || fail "managed launcher refresh"
+pass "managed launcher defaults and stock refresh"
+
 hook=libalpm/95-omamobile-omarchy-patches.hook
 for want in 'Operation = Install' 'Operation = Upgrade' 'Target = omarchy' 'Target = omarchy-dev' 'Target = omarchy-settings' \
             'Target = omamobile-omarchy' 'When = PostTransaction' 'Exec = /usr/bin/omamobile-omarchy-patches apply --hook'; do

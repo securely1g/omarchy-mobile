@@ -46,3 +46,8 @@ done
 for f in managed-lock/pam/*; do
   install -Dm644 "$f" "$managed/pam/${f##*/}"
 done
+
+launcher=$d/usr/share/omamobile/omarchy/managed-launcher
+for f in managed-launcher/visibility.py managed-launcher/refresh.py managed-launcher/refresh.patch; do
+  install -Dm644 "$f" "$launcher/${f##*/}"
+done

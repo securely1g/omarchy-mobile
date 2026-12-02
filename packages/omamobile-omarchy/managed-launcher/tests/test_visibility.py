@@ -1,0 +1,256 @@
+"""Exercise the managed and stock refresh paths on Omarchy 4.5.0."""
+import fcntl
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+import unittest
+
+HERE = Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE.parent))
+import visibility
+
+
+def write_trusted(path, content):
+    path.write_text(content)
+    path.chmod(0o644)
+
+
+class RefreshFixture:
+    app = "[Desktop Entry]\nType=Application\nName=App\nExec={command} %U\n"
+
+    def __init__(self, root, fixture):
+        self.root = root
+        self.profile = root / "image-profile.json"
+        self.policy = root / "parent-ui-policy.json"
+        self.receipt = root / "parent-ui-install.json"
+        self.managed = root / "managed"
+        self.system = root / "system"
+        self.local = root / "local"
+        self.helper = root / "installed-ui-validator"
+        self.script = root / "refresh"
+        self.apps = root / ".local/share/applications"
+        self.stock = root / "omarchy/applications"
+        replacements = {
+            "/etc/omamobile/image-profile.json": self.profile,
+            "/etc/omamobile/parent-ui-policy.json": self.policy,
+            "/etc/omamobile/parent-ui-install.json": self.receipt,
+            "/usr/local/libexec/omarch-phone-managed-ui": self.helper,
+            "/usr/share/applications": self.system,
+            "/usr/local/share/applications": self.local,
+            "/" + visibility.DEFAULTS: self.managed,
+        }
+        original = fixture.read_bytes()
+        source = visibility.patched_refresh(original).decode()
+        for old, new in replacements.items():
+            source = source.replace(old, str(new))
+        self.script.write_text(source.replace("TRUSTED_UID = 0", "TRUSTED_UID = " + str(os.getuid())))
+        self.stock.mkdir(parents=True)
+        (self.stock / "music.desktop").write_text("stock")
+        (self.stock.parent / "default/alacritty").mkdir(parents=True)
+        (self.stock.parent / "default/alacritty/Alacritty.desktop").write_text("stock terminal")
+        (self.stock.parent / "install/user").mkdir(parents=True)
+        (self.stock.parent / "install/user/mise.sh").write_text('touch "$HOME/mise-ran"\n')
+        commands = root / "bin"
+        commands.mkdir()
+        for cmd, action in (("update-desktop-database", 'touch "$HOME/db-updated"'),
+                            ("omarchy-cmd-present", "exit 0")):
+            stub = commands / cmd
+            stub.write_text("#!/bin/sh\n" + action + "\n")
+            stub.chmod(0o755)
+        self.env = dict(os.environ, HOME=str(root), OMARCHY_PATH=str(self.stock.parent),
+                        PATH=str(commands) + ":" + os.environ["PATH"])
+
+    def run(self):
+        return subprocess.run(["bash", str(self.script)], env=self.env, capture_output=True, text=True)
+
+    def enroll(self):
+        self.profile.write_text("{}")
+        self.receipt.write_text("{}")
+        self.managed.mkdir()
+        self.system.mkdir()
+        self.local.mkdir()
+        for name in ("music", "camera"):
+            write_trusted(self.system / (name + ".desktop"), self.app.format(command=name))
+        write_trusted(self.managed / "music.desktop", self.app.format(command="signed-music"))
+        write_trusted(self.local / "camera.desktop", self.app.format(command="camera") + "Hidden=true\n")
+        # Stub for a separately installed Shell schema. Only this component
+        # can know whether the other sections of a shared policy are valid.
+        write_trusted(self.helper, """def valid_ui_policy(value):
+    if not isinstance(value, dict) or value.get("version") != 1 or type(value.get("locked")) is not bool:
+        return False
+    if value.keys() - {"version", "locked", "allowedDesktopIds", "omamobile.quicksettings", "screenTime"}:
+        return False
+    if "screenTime" in value and not isinstance(value["screenTime"], dict):
+        return False
+    if value.get("omamobile.quicksettings", {}) not in ({}, {"tiles": {"dnd": {"toggle": "block"}}}):
+        return False
+    return value.get("allowedDesktopIds") in (None, ["music.desktop"], ["camera.desktop"], ["missing.desktop"])
+""")
+
+    def set_apps(self, *ids, locked=True):
+        value = {"version": 1, "locked": locked, "allowedDesktopIds": list(ids),
+                 "omamobile.quicksettings": {"tiles": {"dnd": {"toggle": "block"}}}}
+        write_trusted(self.policy, json.dumps(value))
+        return value
+
+
+class LauncherTests(unittest.TestCase):
+    def test_xdg_precedence_and_refresh_use_the_allowed_system_command(self):
+        trusted = b"[Desktop Entry]\nType=Application\nName=Music\nExec=music %U\n"
+        other = trusted.replace(b"Exec=music", b"Exec=other")
+        system = {"music.desktop": ("usr/share/applications/music.desktop", trusted)}
+        local = {"music.desktop": ("usr/local/share/applications/music.desktop", other)}
+        user = {"other.desktop": ("home/mobile/.local/share/applications/other.desktop", other)}
+        templates = [("music.desktop", "usr/share/omarchy/applications/music.desktop", other)]
+        changes, defaults = visibility.entries(["music.desktop"], system, local, user, templates, "home/mobile")
+        self.assertIn(b"Exec=music %U", changes[local["music.desktop"][0]])
+        self.assertIn(b"Hidden=true", changes[user["other.desktop"][0]])
+        self.assertEqual(defaults[visibility.DEFAULTS + "/music.desktop"], changes[local["music.desktop"][0]])
+        self.assertNotIn(system["music.desktop"][0], changes)
+        self.assertNotIn(templates[0][1], changes)
+        with self.assertRaises(ValueError):
+            visibility.entries(["missing.desktop"], system, local, user, templates, "home/mobile")
+
+    def test_refresh_rejects_modified_original(self):
+        original = (HERE / "fixtures/refresh-4.5.0").read_bytes()
+        with self.assertRaisesRegex(ValueError, r"expected the Omarchy 4\.5\.0 original"):
+            visibility.patched_refresh(original + b"\n")
+
+    def fixture(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        return RefreshFixture(Path(directory.name), HERE / "fixtures/refresh-4.5.0")
+
+    def assert_refreshes(self, fixture):
+        result = fixture.run()
+        self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_unenrolled_refresh_keeps_stock_templates_and_finishes(self):
+        f = self.fixture()
+        f.set_apps("camera.desktop")
+        self.assert_refreshes(f)
+        self.assertEqual((f.apps / "music.desktop").read_text(), "stock")
+        self.assertEqual((f.apps / "Alacritty.desktop").read_text(), "stock terminal")
+        self.assertTrue((f.root / "db-updated").is_file())
+        self.assertTrue((f.root / "mise-ran").is_file())
+        f.profile.write_text("{}")
+        self.assertNotEqual(f.run().returncode, 0)
+        self.assertEqual((f.apps / "music.desktop").read_text(), "stock")
+
+    def test_locked_refresh_uses_live_ids_and_exact_system_commands(self):
+        f = self.fixture()
+        f.enroll()
+        write_trusted(f.local / "music.desktop", f.app.format(command="untrusted"))
+        f.apps.mkdir(parents=True)
+        other = f.apps / "other.desktop"
+        other.write_text(f.app.format(command="user-only"))
+        f.set_apps("music.desktop")
+        self.assert_refreshes(f)
+        music, camera = (f.apps / "music.desktop"), (f.apps / "camera.desktop")
+        self.assertIn("Exec=music %U", music.read_text())
+        self.assertIn("Hidden=true", other.read_text())
+        self.assertIn("Hidden=true", camera.read_text())
+        f.set_apps("camera.desktop")
+        self.assert_refreshes(f)
+        self.assertIn("Hidden=true", music.read_text())
+        self.assertIn("Exec=camera %U", camera.read_text())
+        self.assertTrue((f.root / "db-updated").is_file())
+        self.assertTrue((f.root / "mise-ran").is_file())
+
+    def test_launcher_refresh_preserves_the_screen_time_section(self):
+        f = self.fixture()
+        f.enroll()
+        doc = f.set_apps("camera.desktop")
+        doc["screenTime"] = {"version": 1, "device": "example-phone", "enabled": True,
+                             "timezone": "Etc/UTC", "blockedWindow": {"start": "22:30", "end": "07:00"},
+                             "revision": 4, "override": None}
+        write_trusted(f.policy, json.dumps(doc))
+        self.assert_refreshes(f)
+        self.assertIn("Exec=camera %U", (f.apps / "camera.desktop").read_text())
+        self.assertIn("Hidden=true", (f.apps / "music.desktop").read_text())
+        self.assertEqual(json.loads(f.policy.read_text()), doc)
+
+    def test_queued_refresh_reads_policy_after_previous_refresh_releases_the_directory(self):
+        f = self.fixture()
+        f.enroll()
+        f.set_apps("music.desktop")
+        self.assert_refreshes(f)
+        # Announce arrival at the actual lock. This distinguishes a queued
+        # process from one still starting up independently of machine load.
+        source = f.script.read_text().replace("        fcntl.flock(",
+                    '        print("waiting", flush=True)\n        fcntl.flock(')
+        f.script.write_text(source)
+        descriptor = os.open(f.apps, os.O_RDONLY | os.O_DIRECTORY)
+        try:
+            fcntl.flock(descriptor, fcntl.LOCK_EX)
+            with subprocess.Popen(["bash", str(f.script)], env=f.env,
+                                  stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True) as child:
+                try:
+                    self.assertEqual(child.stdout.readline().strip(), "waiting")
+                    f.set_apps("camera.desktop")
+                finally:
+                    fcntl.flock(descriptor, fcntl.LOCK_UN)
+                _, errors = child.communicate(timeout=5)
+                self.assertEqual(child.returncode, 0, errors)
+        finally:
+            os.close(descriptor)
+        self.assertIn("Hidden=true", (f.apps / "music.desktop").read_text())
+        self.assertIn("Exec=camera %U", (f.apps / "camera.desktop").read_text())
+
+    def test_unlocked_and_old_policies_restore_image_masks(self):
+        f = self.fixture()
+        f.enroll()
+        f.set_apps("camera.desktop")
+        self.assert_refreshes(f)
+        camera = f.apps / "camera.desktop"
+        self.assertIn("Hidden=false", camera.read_text())
+        f.set_apps("camera.desktop", locked=False)
+        self.assert_refreshes(f)
+        self.assertIn("Hidden=true", camera.read_text())
+        music = f.apps / "music.desktop"
+        self.assertEqual(music.read_bytes(), (f.managed / "music.desktop").read_bytes())
+        write_trusted(f.policy, '{"version":1,"locked":true}')
+        f.helper.unlink()
+        self.assert_refreshes(f)
+        self.assertIn("Hidden=true", camera.read_text())
+        f.policy.unlink()
+        self.assertNotEqual(f.run().returncode, 0)
+        f.receipt.unlink()
+        self.assert_refreshes(f)
+        self.assertEqual(music.read_bytes(), (f.managed / "music.desktop").read_bytes())
+
+    def test_refuses_invalid_docs_missing_untrusted_sources_and_protected_apps(self):
+        f = self.fixture()
+        f.enroll()
+        f.set_apps("camera.desktop")
+        self.assert_refreshes(f)
+        music = f.apps / "music.desktop"
+        doc = f.set_apps("music.desktop")
+        for bad in ("[", "{}", json.dumps(dict(doc, allowedDesktopIds=[])),
+                    json.dumps(dict(doc, allowedDesktopIds=["../music.desktop"])),
+                    json.dumps(dict(doc, allowedDesktopIds=["music.desktop"] * 2)),
+                    json.dumps(dict(doc, allowedDesktopIds=["missing.desktop"])),
+                    json.dumps(dict(doc, unrelated=True)),
+                    json.dumps(doc | {"omamobile.quicksettings": {"unexpected": True}})):
+            write_trusted(f.policy, bad)
+            self.assertNotEqual(f.run().returncode, 0)
+            self.assertIn("Hidden=true", music.read_text())
+            self.assertIn("Hidden=true", (f.apps / "camera.desktop").read_text())
+        f.set_apps("music.desktop")
+        for extra in ("Terminal=true", "OnlyShowIn=XFCE;", "NotShowIn=KDE;"):
+            write_trusted(f.system / "music.desktop", f.app.format(command="music") + extra + "\n")
+            self.assertNotEqual(f.run().returncode, 0)
+        write_trusted(f.system / "music.desktop", f.app.format(command="music"))
+        f.policy.chmod(0o666)
+        self.assertNotEqual(f.run().returncode, 0)
+        f.policy.chmod(0o644)
+        f.helper.unlink()
+        self.assertNotEqual(f.run().returncode, 0)
+        self.assertIn("Hidden=true", music.read_text())
+
+
+if __name__ == "__main__":
+    unittest.main()
