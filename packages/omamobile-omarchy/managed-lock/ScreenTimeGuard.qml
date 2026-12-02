@@ -263,7 +263,7 @@ Item {
   }
 
   FileView {
-    path: "/var/lib/omarch-phone-screen-time/policy.json"
+    path: "/etc/omamobile/parent-ui-policy.json"
     watchChanges: true
     printErrors: false
     onFileChanged: { root.invalidate("Checking bedtime policy…"); reload(); root.refresh() }

@@ -255,6 +255,19 @@ assert.deepEqual(f.events.unlocks,[]);f.drain();f.finish();
 assert.deepEqual(f.events.unlocks,[]);
 ''')
 
+    def test_shared_policy_edits_invalidate_an_outstanding_unlock(self):
+        guard = (SOURCE / "ScreenTimeGuard.qml").read_text()
+        match = re.search(r'path: "/etc/omamobile/parent-ui-policy.json"\s+watchChanges: true\s+'
+                          r'printErrors: false\s+onFileChanged: \{ ([^}\n]+) \}', guard)
+        self.assertIsNotNone(match)
+        javascript("""
+const f=fixture(); f.ctx.refresh(); f.finish(); f.ctx.requestUnlock(45);
+const root=f.ctx, reload=()=>{}, old=f.response();
+""" + match[1] + """
+f.finish(old); assert(f.ctx.blocked); assert.deepEqual(f.events.unlocks,[]);
+f.drain(); f.finish(f.response(true,'b'.repeat(64))); assert(f.ctx.blocked);
+""")
+
     def test_error_timeout_suspend_and_clock_rollback_fail_closed(self):
         javascript(r'''
 for (const scenario of ['error','timeout','resume','rollback']) {

@@ -80,12 +80,21 @@ def inspect_root(raw, receipt, deployment):
     for path, expected in receipt["managed_files"].items():
         row_hash(path, expected)
     policy = root.document("/etc/omamobile/image-policy.json")
+    profile = root.document("/etc/omamobile/image-profile.json")
     target = receipt["policy_device"]
     require(policy["dailyUser"] == daily and len(set(policy["allowedDesktopIds"])) == 5
-            and root.document("/etc/omamobile/image-profile.json")["allowedDesktopIds"] == policy["allowedDesktopIds"],
+            and profile.get("parentUiPolicy", profile)["allowedDesktopIds"] == policy["allowedDesktopIds"],
             "managed daily user or five-app profile differs")
-    require(all(root.document(path)["device"] == target for path in (
-        "/etc/omamobile/parent-screen-enrollment.json", "/var/lib/omarch-phone-screen-time/policy.json")),
+    legacy = "/var/lib/omarch-phone-screen-time/policy.json"
+    parent_path = "/etc/omamobile/parent-ui-policy.json"
+    managed = root.document(parent_path) if root.query("stat", parent_path) is not None else {}
+    if "parentUiPolicy" in profile or "screenTime" in managed:
+        require(root.query("stat", legacy) is None, "prepared image has two Screen Time settings files")
+        screen_time = managed["screenTime"]
+    else:
+        # Previously sealed images use the original two-file format.
+        screen_time = root.document(legacy)
+    require(screen_time["device"] == target and root.document("/etc/omamobile/parent-screen-enrollment.json")["device"] == target,
         "prepared policy belongs to a different device")
     require(root.read("/etc/sudoers.d/90-parent-admin").strip() == b"parent ALL=(ALL:ALL) NOPASSWD: ALL"
             and (daily + " ALL=(ALL:ALL) !ALL").encode() in root.read("/etc/sudoers.d/zz-parent-managed-daily").splitlines(),

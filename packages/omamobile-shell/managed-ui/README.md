@@ -69,6 +69,42 @@ or the builder can take one `--allow-desktop-id` per application. An image
 builder can supply its existing desktop allowlist along with a tile-only policy.
 A policy that supplies a conflicting allowlist is rejected during the build.
 
+### Screen Time on an enrolled phone
+
+The same root-owned JSON file holds the schedule for the native lock screen,
+PIN and fingerprint checks. This example allows one app, hides the mobile
+network details and enables bedtime in the same file. Use the enrolled device
+ID and the system desktop IDs for the phone.
+
+```json
+{
+  "version": 1,
+  "locked": true,
+  "allowedDesktopIds": ["org.omamobile.Phone.desktop"],
+  "omamobile.quicksettings": {"tiles": {"mobile-data": {"details": "hide"}}},
+  "screenTime": {
+    "version": 1,
+    "device": "example-phone",
+    "revision": 1,
+    "enabled": true,
+    "timezone": "America/Los_Angeles",
+    "blockedWindow": {"start": "22:30", "end": "07:00"},
+    "override": null
+  }
+}
+```
+
+`screenTime.enabled` controls bedtime enforcement. With `false`, ordinary
+credentials can unlock the phone at any time. The top-level `locked` switch
+independently controls Shell restrictions. UI-only installations can omit
+`screenTime`. On an enrolled phone, a missing or invalid schedule keeps the
+lock closed.
+
+The image builder can seed the schedule. On enrolled phones the Screen Time
+helper validates the device, revision, schedule and any time-limited grant.
+Subsequent syncs update just `screenTime` in this file. Installing or rolling
+back the UI overlay preserves the live schedule and grants.
+
 To run the policy and native handler regressions against a generated bundle,
 use the package's tests from the Mobile checkout.
 
