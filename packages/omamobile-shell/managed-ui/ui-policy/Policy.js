@@ -50,9 +50,12 @@ function parse(text) {
         || typeof value.locked !== "boolean"
         || !Object.prototype.hasOwnProperty.call(value, "locked"))
       return { valid: false, locked: true, reason: "Invalid parent UI policy" }
-    var allowedFields = ["version", "locked", "allowedDesktopIds", "omamobile.quicksettings"]
+    var allowedFields = ["version", "locked", "allowedDesktopIds", "omamobile.quicksettings", "screenTime"]
     if (Object.keys(value).some(function(k) { return allowedFields.indexOf(k) < 0 }))
       return { valid: false, locked: true, reason: "Unknown parent UI policy field" }
+    // The enrolled Screen Time helper validates and enforces this section.
+    if (has(value, "screenTime") && !isRecord(value.screenTime))
+      return { valid: false, locked: true, reason: "Invalid Screen Time section" }
     var result = { valid: true, locked: value.locked, reason: "" }
     if (Object.prototype.hasOwnProperty.call(value, "allowedDesktopIds")) {
       if (!validDesktopIds(value.allowedDesktopIds))

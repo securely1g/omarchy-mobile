@@ -161,6 +161,25 @@ else: sys.exit(99)
         self.assertEqual(list((self.root / "work").iterdir()), [])
         self.assertNotIn("About the phone's owner", transcript)
 
+    def test_single_parent_policy_matches_enrollment_and_replaces_old_settings(self):
+        profile = "/etc/omamobile/image-profile.json"
+        legacy = self.fs / "var/lib/omarch-phone-screen-time/policy.json"
+        ui = json.loads((self.fs / profile.lstrip("/")).read_text())
+        ui["screenTime"] = json.loads(legacy.read_text())
+        self.contents(profile, json.dumps({"parentUiPolicy": ui}))
+        self.contents("/etc/omamobile/parent-ui-policy.json", json.dumps(ui))
+        self.seal()
+        self.assertIn("two Screen Time settings files", self.run_installer("--verify-only").stderr)
+        legacy.unlink()
+        self.seal()
+        verified = self.run_installer("--verify-only")
+        self.assertEqual(verified.returncode, 0, verified.stderr)
+        ui["screenTime"]["device"] = "other-phone"
+        self.contents("/etc/omamobile/parent-ui-policy.json", json.dumps(ui))
+        self.seal()
+        self.assertIn("different device", self.run_installer("--verify-only").stderr)
+        self.assertFalse((self.root / "calls").exists())
+
     def test_rehearsal_cannot_write_and_synthetic_cannot_be_relabelled(self):
         self.assertIn("only for verify-only or dry-run", self.run_installer().stderr)
         self.receipt.update(purpose="production", receiver_public_key=key(3))

@@ -3,7 +3,9 @@
 """Build and install a hash-checked parent-managed native shell overlay."""
 import argparse
 import base64
+from contextlib import contextmanager
 import datetime
+import fcntl
 import hashlib
 import json
 import os
@@ -15,6 +17,7 @@ import tempfile
 
 STATE = Path('/etc/omamobile/parent-ui-install.json')
 POLICY = Path('/etc/omamobile/parent-ui-policy.json')
+BACKUPS = Path('/var/lib/omamobile-parent-ui-backups')
 HELPER = 'usr/local/libexec/omarch-phone-managed-ui'
 HOOK = 'etc/pacman.d/hooks/00-parent-managed-ui.hook'
 CORE = 'usr/share/omarchy/shell/'
@@ -69,7 +72,9 @@ def valid_ui_policy(policy):
     if (type(policy) is not dict or type(policy.get('version')) is not int
             or policy['version'] != 1 or type(policy.get('locked')) is not bool):
         return False
-    if policy.keys() - {'version', 'locked', 'allowedDesktopIds', QUICK_SETTINGS}:
+    if policy.keys() - {'version', 'locked', 'allowedDesktopIds', QUICK_SETTINGS, 'screenTime'}:
+        return False
+    if 'screenTime' in policy and type(policy['screenTime']) is not dict:
         return False
     if QUICK_SETTINGS in policy and not valid_quick_settings(policy[QUICK_SETTINGS]):
         return False
@@ -78,7 +83,13 @@ def valid_ui_policy(policy):
 
 def parse_ui_policy(data):
     require(len(data) <= MAX_POLICY, 'Managed UI policy is too large')
-    policy = json.loads(data.decode('utf-8'))
+    # Rewriting duplicate keys would silently change what the enrolled helper
+    # treats as an invalid schedule into a valid last-key-wins decision.
+    def unique_fields(pairs):
+        result = dict(pairs)
+        require(len(result) == len(pairs), 'Duplicate managed policy field')
+        return result
+    policy = json.loads(data.decode('utf-8'), object_pairs_hook=unique_fields)
     require(valid_ui_policy(policy), 'Invalid managed UI policy')
     return policy
 
@@ -86,6 +97,12 @@ def parse_ui_policy(data):
 def read_ui_policy(path):
     with path.open('rb') as stream:
         return parse_ui_policy(stream.read(MAX_POLICY + 1))
+
+
+def policy_bytes(policy):
+    data = (json.dumps(policy, separators=(',', ':'), allow_nan=False) + '\n').encode()
+    require(len(data) <= MAX_POLICY, 'Managed UI policy is too large')
+    return data
 
 
 def bundle_policy(baseline, policy_path, desktop_ids):
@@ -231,7 +248,7 @@ def build(args, *, image_desktop_ids=None):
     for source in sorted((here / 'ui-policy').iterdir()):
         require(source.is_file() and source.suffix in ('.qml', '.js', '') and not source.is_symlink(), 'Unexpected shared policy file')
         entries.append(entry(SHARED + source.name, source.read_bytes(), None, 0o644))
-    policy_data = (json.dumps(policy, separators=(',', ':')) + '\n').encode()
+    policy_data = policy_bytes(policy)
     entries.append(entry(str(POLICY).lstrip('/'), policy_data, None, 0o644))
     entries.append(entry(HELPER, Path(__file__).read_bytes(), None, 0o755))
     hook = '''[Trigger]
@@ -326,8 +343,28 @@ def require_shell_stopped(shell_root):
             continue
 
 
+@contextmanager
+def policy_lock():
+    # Screen Time sync and migration use this same stable lock across atomic renames.
+    lock = POLICY.with_name('.parent-ui-policy.lock')
+    trusted(lock, missing=True)
+    if not lock.parent.exists():
+        lock.parent.mkdir(parents=True, exist_ok=True, mode=0o755)
+    descriptor = os.open(lock, os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 0o600)
+    try:
+        fcntl.flock(descriptor, fcntl.LOCK_EX)
+        yield
+    finally:
+        os.close(descriptor)
+
+
 def install(args):
     require(os.geteuid() == 0, 'Install requires parent/root administration')
+    with policy_lock():
+        install_locked(args)
+
+
+def install_locked(args):
     trusted(STATE, missing=True)
     require(not STATE.exists(), 'A managed UI overlay is already installed; check status or roll it back first')
     bundle = read_bundle(args.bundle)
@@ -338,6 +375,9 @@ def install(args):
     for item in bundle['files']:
         target = target_path(item['path'], root)
         trusted(target, missing=True)
+        before = item['before_sha256']
+        if before is not None:
+            require(target.is_file() and digest(target.read_bytes()) == before, f'Unqualified shell version/file: {target}')
         if target == POLICY:
             policy = parse_ui_policy(base64.b64decode(item['data'], validate=True))
             require(policy['locked'], 'Bundle must start with a locked policy')
@@ -345,15 +385,18 @@ def install(args):
                 path = Path('/usr/share/applications') / desktop_id
                 trusted(path)
                 require(path.is_file(), f'Allowed app must have a system desktop file: {desktop_id}')
-        before = item['before_sha256']
-        if before is None:
+            if target.exists():
+                require(target.is_file(), 'Managed parent policy must be a regular file')
+                live = read_ui_policy(target)
+                if 'screenTime' in live:
+                    policy['screenTime'] = live['screenTime']
+                    item = entry(item['path'], policy_bytes(policy), before, item['mode'])
+        elif before is None:
             require(not target.exists(), f'New managed file already exists: {target}')
-        else:
-            require(target.is_file() and digest(target.read_bytes()) == before, f'Unqualified shell version/file: {target}')
         planned.append((item, target))
     planned.sort(key=lambda pair: 0 if pair[0]['path'].startswith(SHARED) or pair[1] == POLICY else 1)
     stamp = datetime.datetime.now(datetime.timezone.utc).strftime('%Y%m%dT%H%M%S%fZ')
-    backup = Path('/var/lib/omamobile-parent-ui-backups') / stamp
+    backup = BACKUPS / stamp
     trusted(backup, missing=True)
     backup.mkdir(parents=True, mode=0o700)
     os.chmod(backup.parent, 0o700)
@@ -414,15 +457,36 @@ def status():
 
 def rollback():
     require(os.geteuid() == 0, 'Rollback requires parent/root administration')
+    with policy_lock():
+        rollback_locked()
+
+
+def rollback_locked():
     trusted(STATE)
     record = json.loads(STATE.read_text())
     require_shell_stopped(Path(record['shell_root']))
+    restored_policy = None
     for item in record['files']:
         target = Path(item['target'])
         trusted(target)
         require(item['dynamic_policy'] or digest(target.read_bytes()) == item['after_sha256'], f'Shell file changed since install; review before rollback: {target}')
+        if target == POLICY:
+            live = read_ui_policy(target)
+            previous = {'version': 1, 'locked': False}
+            if item['existed']:
+                saved = Path(item['backup_file'])
+                trusted(saved)
+                previous = read_ui_policy(saved)
+                previous.pop('screenTime', None)
+            if 'screenTime' in live:
+                previous['screenTime'] = live['screenTime']
+            if item['existed'] or 'screenTime' in live:
+                restored_policy = policy_bytes(previous)
     for item in reversed(record['files']):
-        restore_one(item)
+        if Path(item['target']) == POLICY and restored_policy is not None:
+            atomic_write(POLICY, restored_policy, item['old_mode'] or 0o644)
+        else:
+            restore_one(item)
     STATE.unlink()
     print(json.dumps({'rolled_back': True, 'restart_required': True, 'backup_retained': record['backup']}))
 

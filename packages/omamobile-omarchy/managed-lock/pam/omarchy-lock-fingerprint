@@ -1,0 +1,9 @@
+#%PAM-1.0
+# SPDX-License-Identifier: MIT
+# Parent screen time: original auth semantics are isolated below.
+auth requisite pam_exec.so quiet /usr/bin/python3 -I /usr/local/libexec/omarch-phone-screen-time check
+auth substack omarch-phone-screen-fingerprint-base
+auth requisite pam_exec.so quiet /usr/bin/python3 -I /usr/local/libexec/omarch-phone-screen-time check
+account include omarch-phone-screen-fingerprint-base
+password include omarch-phone-screen-fingerprint-base
+session include omarch-phone-screen-fingerprint-base

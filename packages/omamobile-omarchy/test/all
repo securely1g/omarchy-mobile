@@ -13,7 +13,7 @@ for f in install omamobile-omarchy.install lib/update-bin/* lib/lock-pam lib/mod
          test/lock-pam.sh test/lock-glance test/sleep-lock.sh test/modules-cleanup.sh test/zram.sh test/run-mode.sh; do
   bash -n "$f" || fail "$f parses"
 done
-for f in bin/omamobile-omarchy-patches bin/omamobile-update test/patches.py; do
+for f in bin/omamobile-omarchy-patches bin/omamobile-update managed-lock/build.py test/patches.py; do
   python3 -I -c 'import ast, sys; ast.parse(open(sys.argv[1]).read())' "$f" || fail "$f parses"
 done
 pass "scripts parse"
@@ -31,6 +31,13 @@ for f in omarchy-snapshot omarchy-update-aur-pkgs omarchy-update-orphan-pkgs oma
 done
 [[ $(ls "$t/stage/usr/share/omamobile/omarchy/patches" | wc -l) == $(ls patches/*.patch | wc -l) ]] || fail "every patch staged"
 pass "install stages the tools, stand-ins, series and hook"
+for f in managed-lock/build.py managed-lock/*.patch managed-lock/*.qml managed-lock/*.js managed-lock/pam/*; do
+  cmp "$f" "$t/stage/usr/share/omamobile/omarchy/$f" || fail "managed lock asset differs in package: $f"
+done
+[[ ! -e $t/stage/etc/pam.d/omarchy-lock-password && ! -e $t/stage/usr/share/omarchy/shell/plugins/lock/ScreenTimeGuard.qml ]] \
+  || fail "the managed lock is only installed by an enrolling provisioner"
+python3 -B test/managed-lock.py || fail "managed lock"
+pass "managed lock assets are shipped without enabling enrollment"
 
 hook=libalpm/95-omamobile-omarchy-patches.hook
 for want in 'Operation = Install' 'Operation = Upgrade' 'Target = omarchy' 'Target = omarchy-dev' 'Target = omarchy-settings' \

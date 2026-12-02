@@ -1,0 +1,52 @@
+#!/usr/bin/python3
+# SPDX-License-Identifier: MIT
+"""Prepare the opt-in Screen Time lock for Omarchy 4.5.0."""
+
+import hashlib
+from pathlib import Path
+import subprocess
+import tempfile
+
+
+SOURCE = Path(__file__).resolve().parent
+TARGET = "/usr/share/omarchy/shell/plugins/lock/"
+ADDITIONS = ("ScreenTimeGuard.qml", "ScreenTimeDecision.js")
+QUALIFIED_SHA256 = {
+    "Service.qml": "f279db56b063ba67a65069dc1e5a4cdfdc37bfaf8da23bd8610c717896b2cde0",
+    "LockView.qml": "531602a6cce187c3989a09a897e5dbbe53f72e47bc8f371e1a0b782b905c523d",
+}
+
+
+def build(baseline):
+    lock = Path(baseline)
+    if not (lock / "Service.qml").is_file():
+        lock /= TARGET.lstrip("/")
+    before = {}
+    for name, expected in QUALIFIED_SHA256.items():
+        data = (lock / name).read_bytes()
+        if hashlib.sha256(data).hexdigest() != expected:
+            raise ValueError(f"Unqualified lock baseline: expected the Omarchy 4.5.0 {name}")
+        before[TARGET + name] = data
+    for name in ADDITIONS:
+        if (lock / name).exists() or (lock / name).is_symlink():
+            raise ValueError("Native screen policy already exists in baseline: " + name)
+        before[TARGET + name] = None
+    with tempfile.TemporaryDirectory() as directory:
+        work = Path(directory)
+        for name in QUALIFIED_SHA256:
+            (work / name).write_bytes(before[TARGET + name])
+        result = subprocess.run(
+            ["patch", "--batch", "--forward", "--fuzz=0", "-p1", "--input", str(SOURCE / "lock.patch")],
+            cwd=work, capture_output=True, text=True, timeout=30,
+        )
+        if result.returncode:
+            raise ValueError("Managed lock patch failed: " + result.stdout + result.stderr)
+        after = {TARGET + name: (work / name).read_bytes() for name in QUALIFIED_SHA256}
+    after.update({TARGET + name: (SOURCE / name).read_bytes() for name in ADDITIONS})
+    return before, after
+
+
+def pam_wrapper(name):
+    if name not in ("password", "fingerprint"):
+        raise ValueError("Unsupported PAM service")
+    return (SOURCE / "pam" / ("omarchy-lock-" + name)).read_bytes()
