@@ -432,6 +432,8 @@ if command -v node >/dev/null; then
   node test/bluetooth-model.js || fail "Bluetooth model"
   node test/sensor-model.js || fail "fingerprint sensor model"
   node test/tiles-model.js || fail "quick-settings tile layout"
+  python3 -B test/managed-tile-policy.py || fail "managed Quick Settings bundle policy"
+  node --test test/managed-tiles/policy.test.mjs || fail "managed Quick Settings tile policy"
   node test/notifications-model.js >/dev/null || { node test/notifications-model.js; fail "notification shade model"; }
   node test/media-model.js >/dev/null || { node test/media-model.js; fail "the shade's media card model"; }
   node test/home-model.js || fail "home screen model"

@@ -1,0 +1,39 @@
+--- a/usr/share/omamobile/shell/plugins/omamobile.launcher/Launcher.qml
++++ b/usr/share/omamobile/shell/plugins/omamobile.launcher/Launcher.qml
+@@ -716,6 +716,20 @@
+         }
+       }
+     }
++  }
++
++  // Report the active GridView and materialized cells to the shell's read-only IPC.
++  function drawerItems() {
++    var cells = []
++    for (var i = 0; i < grid.count; ++i) {
++      var cell = grid.itemAtIndex(i)
++      if (!cell || !cell.visible || !cell.entry) continue
++      var pos = cell.mapToItem(grid, 0, 0)
++      if (pos.x + cell.width <= 0 || pos.y + cell.height <= 0
++          || pos.x >= grid.width || pos.y >= grid.height) continue
++      cells.push({ id: String(cell.entry.id), name: String(cell.displayedName) })
++    }
++    return JSON.stringify({ open: root.opened && drawer.visible, count: grid.count, cells: cells })
+   }
+
+   // ---------------------------------------------------------------- drawer
+@@ -1273,6 +1287,7 @@
+     id: cell
+
+     property var entry: null
++    property alias displayedName: nameLabel.text
+     objectName: "app-" + (entry ? entry.id : "")
+     property bool highlighted: false
+     signal tapped()
+@@ -1303,6 +1318,7 @@
+     }
+
+     Text {
++      id: nameLabel
+       anchors.top: icon.bottom
+       anchors.topMargin: Style.spacing.md
+       anchors.left: parent.left

@@ -1,0 +1,73 @@
+--- a/usr/share/omarchy/shell/plugins/notifications/Service.qml
++++ b/usr/share/omarchy/shell/plugins/notifications/Service.qml
+@@ -12,6 +12,7 @@
+ import Quickshell.Services.Notifications
+ import qs.Commons
+ import qs.Commons as Commons
++import "file:/usr/share/omamobile/managed-ui" as ParentUi
+ 
+ import "Store.js" as Store
+ import "Security.js" as Security
+@@ -25,6 +26,26 @@
+ 
+   // Injected by omarchy-shell (the first-party service loader).
+   property var shell: null
++
++  ParentUi.ManagedUiPolicy {
++    id: parentUiPolicy
++    onSnapshotChanged: if (valid && applicationAllowlistActive) Qt.callLater(service.removeManagedOnboarding)
++  }
++
++  // Store canonicalises the sender and argv in both new and persisted rows.
++  function managedOnboarding(row) {
++    if (!parentUiPolicy.valid || !parentUiPolicy.applicationAllowlistActive || row.app !== "omarchy-action") return false
++    return row.execArgv === '["omarchy-launch-floating-terminal-with-presentation","omarchy-setup-git"]'
++        || row.execArgv === '["omarchy-launch-floating-terminal-with-presentation","omarchy-update"]'
++        || row.execArgv === '["omarchy","menu","summon","setup.default.agent"]'
++  }
++
++  function removeManagedOnboarding() {
++    // A card can arrive or be restored before the watched policy file loads.
++    liveEntries.concat(historyEntries).filter(managedOnboarding).forEach(function(row) {
++      service.forgetNotification(row.key)
++    })
++  }
+ 
+   // ------------------------------------------------------------- displays
+   //
+@@ -583,11 +604,16 @@
+       notification.tracked = false
+       return
+     }
++    var row = Store.snapshot(notification, key, NotificationUrgency)
++    if (managedOnboarding(row)) {
++      if (refs[key] !== notification) notification.tracked = false
++      forgetNotification(key)
++      return
++    }
+     liveKeys[key].originalId = notification.id || 0
+     // Otherwise the object is destroyed when this handler returns.
+     notification.tracked = true
+ 
+-    var row = Store.snapshot(notification, key, NotificationUrgency)
+     row.duration = durationFor(notification.urgency, row.expireTimeout)
+ 
+     var previous = refs[key]
+@@ -1307,7 +1333,7 @@
+ 
+   function loadHistory(text) {
+     if (historyLoaded) return
+-    historyEntries = Store.retain(historyEntries.concat(Store.parseHistory(text)), Date.now() / 1000)
++    historyEntries = Store.retain(historyEntries.concat(Store.parseHistory(text)).filter(function(row) { return !managedOnboarding(row) }), Date.now() / 1000)
+     historyLoaded = true
+     if (unsaved.history || Store.serialise(historyEntries) !== String(text)) saveSoon("history")
+   }
+@@ -1381,7 +1407,7 @@
+     for (var i = replay ? rows.length - 1 : 0;
+          replay ? i >= 0 : i < rows.length; i += replay ? -1 : 1) {
+       var row = Store.restored(rows[i])
+-      if (!row) continue
++      if (!row || managedOnboarding(row)) continue
+       if (liveKeys[row.key]) {
+         // Startup must not overwrite a newer live arrival. Replaying the same
+         // entry deliberately creates a separate card.
