@@ -94,6 +94,22 @@ class ManagedTilePolicyTests(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError, 'Conflicting'):
             UI.bundle_policy(NOVEMBER, self.policy, ['Other.desktop'])
 
+    def test_lte_variant_requires_the_complete_mobile_package(self):
+        patches = MANAGED / 'ui-patches'
+        record = UI.baseline_record(patches)
+        stock = record['files']
+        variants = record['mobile_shell_variants']['0.2.158.8']
+        self.assertEqual(set(variants), {UI.PLUGINS + 'omamobile.launcher/Launcher.qml',
+                                         UI.PLUGINS + 'omamobile.quicksettings/BluetoothPanel.qml',
+                                         UI.PLUGINS + 'omamobile.quicksettings/QuickSettings.qml'})
+        lte = {**stock, **variants}
+        label, _ = UI.select_baseline(patches, lte)
+        self.assertEqual(label, UI.NOVEMBER_LTE_BASELINE)
+        self.assertEqual(UI.bundle_policy(label, None, APPS), {**BASE, 'allowedDesktopIds': APPS})
+        for key in variants:
+            with self.subTest(path=key), self.assertRaisesRegex(RuntimeError, 'qualified'):
+                UI.select_baseline(patches, {**lte, key: stock[key]})
+
     def test_build_requires_the_qualified_shell_files(self):
         patches = MANAGED / 'ui-patches'
         files = json.loads((patches / 'qualified-baseline.json').read_text())['files']

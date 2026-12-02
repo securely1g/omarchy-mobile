@@ -26,7 +26,9 @@ SHARED = 'usr/share/omamobile/managed-ui/'
 MAX_BUNDLE = 16 * 1024 * 1024
 MAX_POLICY = 65536
 NOVEMBER_BASELINE = 'Omarchy 4.5.0 / mobile shell 0.2.132'
-SUPPORTED_BASELINES = {NOVEMBER_BASELINE}
+NOVEMBER_LTE_BASELINE = 'Omarchy 4.5.0 / mobile shell 0.2.158.8'
+SUPPORTED_BASELINES = {NOVEMBER_BASELINE, NOVEMBER_LTE_BASELINE}
+DESKTOP_ALLOWLIST_BASELINES = SUPPORTED_BASELINES
 QUICK_SETTINGS = 'omamobile.quicksettings'
 TILE_IDS = frozenset('wifi bluetooth mobile-data airplane hotspot dnd torch rotation-lock '
                      'location nfc battery-saver dark-theme night-light stay-awake mic screenshot '
@@ -208,9 +210,13 @@ def select_baseline(patch_root, captured):
     patches = sorted(patch_root.glob('*.patch'))
     require(patch_paths(patches) == set(record['files']),
             'Qualified baseline does not match the native patch set')
-    require(all(captured.get(path) == expected for path, expected in record['files'].items()),
-            'Original shell files do not match a qualified Omarchy 4.5.0 baseline')
-    return NOVEMBER_BASELINE, patches
+    layouts = {record['mobile_shell_version']: record['files']}
+    for version, overrides in record['mobile_shell_variants'].items():
+        require(overrides.keys() <= record['files'].keys(), 'Unknown file in qualified shell variant')
+        layouts[version] = {**record['files'], **overrides}
+    versions = [version for version, hashes in layouts.items() if hashes == captured]
+    require(len(versions) == 1, 'Original shell files do not match a qualified Omarchy 4.5.0 baseline')
+    return f"Omarchy {record['omarchy_version']} / mobile shell {versions[0]}", patches
 
 
 def build(args, *, image_desktop_ids=None):
