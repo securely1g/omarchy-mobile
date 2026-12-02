@@ -716,7 +716,12 @@ cmd_initramfs() {
   mkdir -p "$dl"
   # A download lands under the cached name only once it passes the checksum:
   # every later run takes a file there as downloaded
-  if [[ -f "$dl/$tarball" ]]; then
+  if [[ ${OMAMOBILE_ALPINE_LOCK+x} ]]; then
+    python3 -I "$ROOT/tools/alpine-fetch.py" --check-rootfs "$ver" "$dl/$tarball" ||
+      die "offline Alpine root filesystem verification failed"
+    echo "$sum  $dl/$tarball" | sha256sum -c --quiet ||
+      die "offline Alpine root filesystem differs from the native pin"
+  elif [[ -f "$dl/$tarball" ]]; then
     echo "$sum  $dl/$tarball" | sha256sum -c --quiet ||
       die "checksum mismatch for the cached $dl/$tarball: remove it to download it again"
   else
