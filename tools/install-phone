@@ -77,6 +77,9 @@
 #     --rootfs FILE          the root image (.img.zst; default: the newest
 #                            image for this device in out/, or the exact
 #                            image named by a signed bundle's MANIFEST)
+#     --parent-user USER     maintenance account on an image with a managed profile
+#                            (default: parent); the daily PIN and parent SSH public
+#                            key are supplied during installation
 #     --prepared-image FILE  repository mode: preserve an independently qualified
 #                            managed root on slot B (format 1). Requires --serial,
 #                            --rootfs and --images.
@@ -166,12 +169,13 @@ for a in "$@"; do
 done
 
 dry=0 device="" images="" rootfs="" work="" slots_match="" unsigned=0 reinstall=0 verify_only=0 want_serial="" measure_ok=0
-prepared_receipt="" prepared_stage=""
+prepared_receipt="" prepared_stage="" managed_profile="" parent_user=""
 guided=${OMAMOBILE_INSTALL_GUIDED:-}
 while (($#)); do
   case $1 in
     --dry-run) dry=1 ;;
     --device) device=${2:?}; shift ;;
+    --parent-user) parent_user=${2:?}; shift ;;
     --prepared-image) prepared_receipt=${2:?}; shift ;;
     --images) images=${2:?}; shift ;;
     --rootfs) rootfs=${2:?}; shift ;;
@@ -190,6 +194,7 @@ while (($#)); do
 done
 
 if [[ -n $prepared_receipt ]]; then
+  [[ -z $parent_user ]] || die "--parent-user is incompatible with --prepared-image"
   [[ -n $want_serial && -n $rootfs && -n $images ]] || die "--prepared-image requires --serial, --rootfs and --images"
 fi
 # --- Where things are: a release bundle, or this repository ------------------
@@ -1149,17 +1154,53 @@ if [[ -n $prepared_stage ]]; then
   copy=$work/root.img sparse=$work/root.simg
   keys_file=$work/recovery.pub ramdisk_dir=$work/ramdisk
 else
+# --- A local copy of the root image, with the owner's first-boot file -------
+mkdir -p "$work"
+chmod 700 "$work"
+copy=$work/root.img sparse=$work/root.simg conf_file=$work/firstboot.conf keys_file=$work/authorized_keys
+boot_conf=$work/boot-update.conf ramdisk_dir=$work/ramdisk
+# The copy holds the password hash (and any Wi-Fi password): never left behind
+cleanup() { rm -f "$conf_file" "$keys_file" "$boot_conf" "$copy" "$sparse"; rm -rf "$ramdisk_dir" "$verify_dir"; }
+trap cleanup EXIT
+say "Preparing a local copy of the root image in $work"
+rm -f "$copy" "$sparse"
+zstd -q -d --sparse -f "$rootfs" -o "$copy"
+[[ $(dumpe2fs -h "$copy" 2>/dev/null | sed -n 's/^Filesystem volume name: *//p') == omamobile-root ]] ||
+  die "$rootfs is not an Omamobile root image (label omamobile-root)"
+key_prompt="SSH public key for root and"
+pin_prompt="Password or PIN (unlocks the phone, and for sudo)"
+if debugfs -R 'stat /etc/omamobile/managed-profile' "$copy" 2>/dev/null | grep '^Inode:' >/dev/null; then
+  managed_profile=$(debugfs -R 'cat /etc/omamobile/managed-profile' "$copy" 2>/dev/null)
+  [[ $managed_profile =~ ^[a-z][a-z0-9_-]{0,31}$ ]] || die "invalid managed image profile"
+  parent_user=${parent_user:-parent}
+  [[ $parent_user =~ $USERNAME_RE && ! $parent_user =~ $RESERVED ]] || die "invalid parent account name"
+  key_prompt="Parent-only maintenance SSH public key for"
+  pin_prompt="Daily account's numeric unlock PIN"
+  say "Managed profile $managed_profile: the daily user unlocks with a PIN; $parent_user administers via SSH."
+  if [[ -n $ramdisk_image ]] && grep -qE '^(\./)?root/\.ssh/authorized_keys$' <<<"$listing"; then
+    die "managed image requires a clean release initramfs without preinstalled recovery keys"
+  fi
+elif [[ -n $parent_user ]]; then
+  die "--parent-user requires an image with a managed profile"
+fi
+# The guided installer opens this private descriptor to learn which account
+# to use for its post-install USB checks. No credential is transferred here.
+if [[ ${OMAMOBILE_GUIDED_ACCOUNT_FD:-} == 3 && -n $guided ]]; then
+  printf '%s\n' "$parent_user" >&3
+fi
 say "About the phone's owner"
 while true; do
   username=$(ask "User name")
   if [[ ! $username =~ $USERNAME_RE ]]; then echo "  lower-case letters, digits, - and _, starting with a letter or _ (at most 32)" >&2
+  elif [[ -n $managed_profile && $username == "$parent_user" ]]; then die "daily and parent accounts must be distinct"
   elif [[ $username =~ $RESERVED ]]; then echo "  '$username' is reserved; pick your own name" >&2
   else break; fi
 done
 while true; do
-  password=$(ask_secret "Password or PIN (unlocks the phone, and for sudo)")
+  password=$(ask_secret "$pin_prompt")
   again=$(ask_secret "Again")
   if [[ -z $password ]]; then echo "  it can't be empty" >&2
+  elif [[ -n $managed_profile && ! $password =~ ^[0-9]+$ ]]; then die "managed daily account requires a numeric PIN"
   elif [[ $password != "$again" ]]; then echo "  they don't match" >&2
   elif [[ $password == *$'\n'* ]]; then echo "  no line breaks" >&2
   else break; fi
@@ -1194,26 +1235,19 @@ if [[ -n $wifi_ssid ]]; then
     die "a Wi-Fi password is 8-63 printable characters"
 fi
 while true; do
-  key_file=$(ask "SSH public key for root and $username" "$HOME/.ssh/id_ed25519.pub")
+  key_file=$(ask "$key_prompt ${parent_user:-$username}" "$HOME/.ssh/id_ed25519.pub")
   key_file=${key_file/#\~/$HOME}
   if [[ -f $key_file ]] && [[ $(head -1 "$key_file") =~ $SSHKEY_RE ]] && [[ $(grep -c . "$key_file") == 1 ]]; then break; fi
   echo "  not a single OpenSSH public key file (a .pub, never the private key)" >&2
 done
 ssh_key=$(head -1 "$key_file")
 
-# --- A local copy of the root image, with the owner's first-boot file -------
-mkdir -p "$work"
-chmod 700 "$work"
-copy=$work/root.img sparse=$work/root.simg conf_file=$work/firstboot.conf keys_file=$work/authorized_keys
-boot_conf=$work/boot-update.conf ramdisk_dir=$work/ramdisk
-# The copy holds the password hash (and any Wi-Fi password): never left behind
-cleanup() { rm -f "$conf_file" "$keys_file" "$boot_conf" "$copy" "$sparse"; rm -rf "$ramdisk_dir" "$verify_dir"; }
-trap cleanup EXIT
 (
   umask 077
   {
     echo "# Written by install-phone on the laptop; omamobile-firstboot reads and deletes it."
     echo "USERNAME=$username"
+    [[ -z $managed_profile ]] || echo "PARENT_USER=$parent_user"
     echo "PASSWORD_HASH=$password_hash"
     echo "HOSTNAME=$hostname"
     echo "TIMEZONE=$timezone"
@@ -1239,11 +1273,6 @@ trap cleanup EXIT
 )
 unset wifi_psk
 
-say "Preparing a local copy of the root image in $work"
-rm -f "$copy" "$sparse"
-zstd -q -d --sparse -f "$rootfs" -o "$copy"
-[[ $(dumpe2fs -h "$copy" 2>/dev/null | sed -n 's/^Filesystem volume name: *//p') == omamobile-root ]] ||
-  die "$rootfs is not an Omamobile root image (label omamobile-root)"
 # debugfs's mkdir on a directory that already exists (a restored or
 # lived-in root) still allocates the inode, then fails to link it, which
 # leaves an unconnected directory: make only the missing ones.
@@ -1265,20 +1294,26 @@ write $(dq "$boot_conf") /etc/omamobile/boot-update.conf
 sif /etc/omamobile/boot-update.conf mode 0100644
 sif /etc/omamobile/boot-update.conf uid 0
 sif /etc/omamobile/boot-update.conf gid 0
+rm /root/.ssh/authorized_keys
+EOF
+if [[ -z $managed_profile ]]; then
+  debugfs -w -f - "$copy" >/dev/null 2>&1 <<EOF || true
 sif /root/.ssh mode 040700
 sif /root/.ssh uid 0
 sif /root/.ssh gid 0
-rm /root/.ssh/authorized_keys
 write $(dq "$keys_file") /root/.ssh/authorized_keys
 sif /root/.ssh/authorized_keys mode 0100600
 sif /root/.ssh/authorized_keys uid 0
 sif /root/.ssh/authorized_keys gid 0
 EOF
+  cmp -s <(debugfs -R "cat /root/.ssh/authorized_keys" "$copy" 2>/dev/null) "$keys_file" || die "writing authorized_keys into the image copy failed"
+elif [[ -n $(debugfs -R 'cat /root/.ssh/authorized_keys' "$copy" 2>/dev/null) ]]; then
+  die "managed root still contains root SSH authorization"
+fi
 cmp -s <(debugfs -R "cat /etc/omamobile/firstboot.conf" "$copy" 2>/dev/null) "$conf_file" || die "writing firstboot.conf into the image copy failed"
-cmp -s <(debugfs -R "cat /root/.ssh/authorized_keys" "$copy" 2>/dev/null) "$keys_file" || die "writing authorized_keys into the image copy failed"
 cmp -s <(debugfs -R "cat /etc/omamobile/boot-update.conf" "$copy" 2>/dev/null) "$boot_conf" || die "writing boot-update.conf into the image copy failed"
 e2fsck -fn "$copy" >/dev/null 2>&1 || die "the image copy doesn't check clean after the writes"
-note "firstboot.conf, root's authorized_keys and boot-update.conf (AUTO_WRITE=$BOOT_UPDATE_AUTO_WRITE$( ((fmt == 1)) || printf ', SLOT=%s' "$target")) written, file system checks clean"
+note "firstboot.conf and boot-update.conf (AUTO_WRITE=$BOOT_UPDATE_AUTO_WRITE$( ((fmt == 1)) || printf ', SLOT=%s' "$target")) written, file system checks clean"
 fi
 
 # userdata is always flashed as an Android sparse image: one path, the one
@@ -1312,7 +1347,7 @@ note "converted to an Android sparse image ($(du -h "$sparse" | cut -f1))"
 # left as built.
 declare -A image_file=()
 for p in $BOOT_IMAGES; do image_file[$p]=$images/$p.img; done
-if [[ -n $ramdisk_image ]]; then
+if [[ -n $ramdisk_image && -z $managed_profile ]]; then
   if grep -qE '^(\./)?root/\.ssh/authorized_keys$' <<<"$listing"; then
     note "$ramdisk_image.img's initramfs already holds SSH keys (a development build): left as built"
   else
@@ -1381,7 +1416,11 @@ if [[ -n $prepared_stage ]]; then
 else
   note "user:      $username ($credential), host $hostname, time zone $timezone"
   note "Wi-Fi:     ${wifi_ssid:-none}"
-  note "SSH key:   ${ssh_key:0:40}... (root and $username)"
+  if [[ -n $managed_profile ]]; then
+    note "maintenance SSH: $parent_user only; no root, daily-user or initramfs key added"
+  else
+    note "SSH key:   ${ssh_key:0:40}... (root and $username)"
+  fi
 fi
 note "root image: $(basename "$rootfs")"
 echo
@@ -1450,6 +1489,9 @@ else
     say "Done. The phone boots slot B; the first boot sets up $username (a few minutes)."
   fi
   if [[ -z $guided ]]; then
+    if [[ -n $managed_profile ]]; then
+      echo "    For the following maintenance commands, export OMAMOBILE_SSH_MANAGED_PARENT=$parent_user"
+    fi
     echo "    Watch it:  tools/phone-ssh 'journalctl -fu omamobile-firstboot'"
     echo "    Then:      tools/nv-backup DIR, then tools/phone-provision --first-install --nv-backup DIR FACTORY.zip"
     echo "               (firmware, per-phone data; a reinstall with a phone-config.tar: --restore DIR)"

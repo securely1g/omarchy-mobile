@@ -108,6 +108,9 @@ sha256sum omamobile-rootfs-cheetah-<version>-aarch64.img.zst
 
 ## 3. Install
 
+A release carrying a managed profile creates its accounts on first boot from the installer's answers. Choose a daily username and numeric unlock PIN, then provide the maintenance parent's SSH **public** key. The maintenance account defaults to `parent` and can be named with `--parent-user NAME`. Its key authorizes that account on the running phone. The installer leaves the recovery ramdisk unchanged. The daily PIN and graphical login become available after the profile's parental policy succeeds. A failed first boot keeps the private answers for the next boot to retry.
+
+
 Stock Android must be running from slot A, because Omamobile goes on slot B and stock stays on A as your way back. An Android system update can leave stock running from slot B; the installer refuses such a phone and says so. Then, in Fastboot Mode, make slot A active (`fastboot --set-active=a`), flash Google's factory image for your phone onto it with Google's own `flash-all` script (it erases Android's data: back up anything you want to keep first), check that Android starts, and come back to this step. The installer then may ask you to confirm the other slot's bootloader version with `--bootloader-slots-match`, as it explains. Reinstalling over an earlier Omamobile install, which runs from slot B, is the one case for `bash install --reinstall` (it needs no `--bootloader-slots-match`: the bootloader the phone reports is slot B's own, which it already runs; the guided install asks instead).
 
 

@@ -6,6 +6,8 @@
 #   tools/phone-ssh [--fresh | --stop] [COMMAND...]
 #
 # OMAMOBILE_SSH_HOST overrides root@172.16.42.1 (user@host).
+# The managed installer sets OMAMOBILE_SSH_MANAGED_PARENT for its privileged
+# post-install commands: SSH authenticates as the parent and uses sudo on the phone.
 # OMAMOBILE_SSH_KEY selects an identity file (IdentitiesOnly=yes).
 # OMAMOBILE_SSH_KNOWN_HOSTS selects a file with strict host-key checking.
 # The value "tofu" opts in to trust-on-first-use against a per-user pin file,
@@ -45,6 +47,11 @@
 # connection.
 set -euo pipefail
 target=${OMAMOBILE_SSH_HOST:-root@172.16.42.1}
+parent=${OMAMOBILE_SSH_MANAGED_PARENT:-}
+if [[ -n $parent ]]; then
+  [[ $parent =~ ^[a-z_][a-z0-9_-]{0,31}$ ]] || { echo 'phone-ssh: invalid managed parent' >&2; exit 1; }
+  target=$parent@${target##*@}
+fi
 [[ $target != -* && $target != *[[:space:]]* ]] || {
   echo 'phone-ssh: invalid OMAMOBILE_SSH_HOST' >&2; exit 1;
 }
@@ -96,7 +103,7 @@ case $interface in
   off) interface="" ;;
   auto)
     interface=""
-    if [[ $target == root@172.16.42.1 && $config == /dev/null && -f $proxy_helper ]]; then
+    if [[ ( $target == root@172.16.42.1 || ( -n $parent && ${target##*@} == 172.16.42.1 ) ) && $config == /dev/null && -f $proxy_helper ]]; then
       interface=$(python3 "$proxy_helper" --discover)
     fi ;;
   *)
@@ -221,4 +228,10 @@ case ${1:-} in
       opts+=(-o ControlMaster=no -o ControlPath=none)
     fi ;;
 esac
+if [[ -n $parent && $# -gt 0 ]]; then
+  # OpenSSH joins remote command arguments with spaces. Quote that complete
+  # command as one bash argument, preserving pipelines and redirected stdin.
+  printf -v command_q '%q' "$*"
+  set -- "sudo -nH -- /bin/bash -c $command_q"
+fi
 exec ssh "${opts[@]}" "$target" "$@"

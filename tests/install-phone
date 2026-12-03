@@ -292,6 +292,28 @@ descriptor > "$R/device/testdev/device.conf"
 pass "invalid boot-update policies refuse before any phone query"
 pass "the image copy gets a root-only firstboot.conf (hash, not password) and root's key, which firstboot accepts"
 
+# A managed profile is identified inside the verified image before collecting answers.
+cp -a "$t/rootdir" "$t/managed-root"
+mkdir -p "$t/managed-root/etc/omamobile"
+echo homenet > "$t/managed-root/etc/omamobile/managed-profile"
+mkfs.ext4 -q -L omamobile-root -d "$t/managed-root" "$t/managed.img" 16M
+managed=$t/omamobile-rootfs-managed-aarch64.img.zst
+zstd -q "$t/managed.img" -o "$managed"
+(cd "$t" && sha256sum "$(basename "$managed")" > "$(basename "$managed").sha256")
+OMAMOBILE_INSTALL_GUIDED=1 OMAMOBILE_GUIDED_ACCOUNT_FD=3 install --rootfs "$managed" --parent-user guardian 3>"$t/parent-role" || { cat "$t/out"; fail "managed profile installation"; }
+grep -qx guardian "$t/parent-role" || fail "guided installer did not learn the managed maintenance login"
+simg2img "$t/userdata.flashed" "$t/managed-installed.img"
+managed_conf=$(debugfs -R 'cat /etc/omamobile/firstboot.conf' "$t/managed-installed.img" 2>/dev/null)
+grep -qx 'PARENT_USER=guardian' <<<"$managed_conf" || fail "parent name missing from private installer answers"
+grep -qx 'USERNAME=alice' <<<"$managed_conf" || fail "daily user not preserved"
+grep -qx 'CREDENTIAL=pin' <<<"$managed_conf" || fail "native PIN not selected"
+grep -qxF "SSH_KEY=$(cat "$t/home/.ssh/id_ed25519.pub")" <<<"$managed_conf" || fail "parent key not passed to firstboot"
+[[ -z $(debugfs -R 'cat /root/.ssh/authorized_keys' "$t/managed-installed.img" 2>/dev/null) ]] ||
+  fail "managed installer granted root the parent key"
+grep -Fq "flash vendor_kernel_boot_b $t/images/vendor_kernel_boot.img" "$t/fastboot.log" ||
+  fail "managed installer personalized the recovery ramdisk with the parent key"
+pass "managed native install binds separate daily and parent answers without copying the key to root or recovery"
+
 # A root that already has /etc/omamobile and /root/.ssh (a restored or
 # lived-in one): debugfs's mkdir on an existing directory leaves an
 # unconnected inode, so the installer makes only the missing ones.
