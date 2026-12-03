@@ -50,6 +50,12 @@ Include = /etc/pacman.d/mirrorlist
 Include = /etc/pacman.d/mirrorlist
 CONF
 
+# A dated [core]/[extra]/[alarm]/[aur] snapshot can be selected independently
+# of [omarchy]. Its mirrorlist is part of the build image's cache key.
+if [[ -f /setup/arch-mirrorlist ]]; then
+  install -m644 /setup/arch-mirrorlist /etc/pacman.d/mirrorlist
+fi
+
 pacman -Syu --noconfirm --needed base-devel arch-install-scripts git sudo e2fsprogs >/dev/null
 # The tarball's own kernel and its "alarm" account are not needed to build
 pacman -Rns --noconfirm linux-aarch64 >/dev/null 2>&1 || true
