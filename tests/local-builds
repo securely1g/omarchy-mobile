@@ -25,6 +25,41 @@ cp device/panther/device.conf "$R/device/panther/"
 cp -a packages/omamobile-device-panther "$R/packages/"
 run() { (cd "$R" && "$@") > "$t/log" 2>&1; }
 
+# Build container selection without Docker. Inspect the setup files the
+# builder would pass to it, alongside the cache tag made from those files.
+(
+  source "$R/tools/lib/alarm.sh"
+  alarm_base_image() { echo fixture-base; }
+  alarm_omarchy_keyring() { echo "$t/fixture-keyring"; }
+  docker() {
+    case $1 in
+      image) return 1 ;;
+      run)
+        for mount in "$@"; do
+          [[ $mount == *:/setup:ro ]] || continue
+          if [[ -e ${mount%:/setup:ro}/arch-mirrorlist ]]; then
+            cat "${mount%:/setup:ro}/arch-mirrorlist" > "$t/snapshot-server"
+          fi
+        done ;;
+    esac
+    return 0
+  }
+  mkdir -p "$t/fixture-keyring" "$R/packages/omamobile-keyring"
+  touch "$t/fixture-keyring"/omarchy{.gpg,-trusted,-revoked}
+  touch "$R/packages/omamobile-keyring"/omamobile{.gpg,-trusted,-revoked}
+  export ALARM_LOCAL_KEY= ALARM_SNAPSHOT_URL=
+  standard=$(alarm_build_image "$R")
+  [[ ! -e $t/snapshot-server ]] || fail "default builder selected a snapshot"
+  ALARM_SNAPSHOT_URL=https://archive.example/aarch64/repos/2026/11/15
+  pinned=$(alarm_build_image "$R")
+  [[ $pinned != "$standard" && $(cat "$t/snapshot-server") == "Server = $ALARM_SNAPSHOT_URL/\$repo" ]] ||
+    fail "snapshot mirrorlist and distinct cache tag"
+  if (ALARM_SNAPSHOT_URL=$'https://archive.example/x\ninvalid' alarm_build_image "$R"); then
+    fail "multiline snapshot URL was accepted"
+  fi
+  pass "an optional ARM repository snapshot selects its own mirror and builder cache"
+)
+
 # --- tools/local-key-init ---
 if run tools/local-key-init nosuch; then fail "local-key-init refuses a codename without a descriptor"; fi
 run tools/local-key-init panther || { cat "$t/log"; fail "local-key-init makes keys/panther"; }
