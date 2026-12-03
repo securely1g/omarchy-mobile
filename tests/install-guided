@@ -137,7 +137,9 @@ case $1 in
   *serialno*)
     echo "phone WHICH" >> "$T/events"
     printf '%s\n' "$1" | sed "s|/proc/bootconfig|$T/proc/bootconfig|g; s|/proc/cmdline|$T/proc/cmdline|g; s|/proc/device-tree/serial-number|$T/proc/serial-number|g" | sh ;;
-  "test -e /var/lib/omamobile/firstboot/done") [[ -e $T/firstboot-done ]] || exit 1 ;;
+  "test -e /var/lib/omamobile/firstboot/done")
+    [[ -e $T/firstboot-done ]] || exit 1
+    [[ ! -e $T/expected-parent || ${OMAMOBILE_SSH_MANAGED_PARENT:-} == "$(cat "$T/expected-parent")" ]] || exit 1 ;;
   "cat /proc/sys/kernel/random/boot_id")
     # A phone that is restarting answers nothing for a while
     if [[ -s $T/down-left ]]; then
@@ -555,6 +557,28 @@ guided "" --status && says "Backing up the phone's radio partitions" && says "pa
 guided "" --status --start-over && says "No install has been started" && [[ ! -e $STATE/state && -f $backup/SHA256SUMS ]] ||
   fail "--start-over forgets the record and keeps the backup"
 pass "a finished install does nothing more; --status and --start-over"
+
+# Managed enrolment uses the maintenance user even when another shell resumes
+# after the phone has been written.
+fresh
+mkdir -p "$t/managed" "$t/managed-root"
+cp -a "$t/rootdir/." "$t/managed-root/"
+mkdir -p "$t/managed-root/etc/omamobile"
+echo homenet > "$t/managed-root/etc/omamobile/managed-profile"
+mkfs.ext4 -q -L omamobile-root -d "$t/managed-root" "$t/managed/root.img" 16M
+managed=$t/managed/${img##*/}
+zstd -q "$t/managed/root.img" -o "$managed"
+(cd "$t/managed" && sha256sum "${managed##*/}" > "${managed##*/}.sha256")
+cp "${img%.img.zst}.MANIFEST" "${managed%.img.zst}.MANIFEST"
+echo guardian > "$t/expected-parent"
+touch "$t/fail-nmcli"
+if guided "$ALL" --rootfs "$managed" --parent-user guardian; then fail "setup: stop after managed image was written"; fi
+[[ $(record write) == done && $(record managed_parent) == guardian ]] || fail "the installer records the maintenance username at write time"
+rm "$t/fail-nmcli"
+guided "\n" || fail "a resumed install reaches firstboot using the selected parent"
+[[ -n $(record finished) && $(writes) == "$flashes" ]] || fail "resuming managed setup finishes without flashing again"
+rm "$t/expected-parent"
+pass "managed setup resumes post-flash USB provisioning as the selected parent"
 
 # --- The dry run ---------------------------------------------------------------
 fresh

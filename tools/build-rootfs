@@ -44,10 +44,12 @@
 #
 #   tools/build-rootfs [--version V] [--allow-missing "PKG..."] [--keep-raw]
 #                      [--local NAME] [--channel stable|development|local]
-#                      [--install-link]
+#                      [--install-link] [--add-package NAME]...
 #     DEVICE       device/<codename>/device.conf (default cheetah)
 #     KERNEL_OUT   kernel build with modules-<release>.tar.zst
 #                  (default $KERNEL_BASE/out-int: bin/omamobile modules)
+#     --add-package NAME  install an additional package from the same signed
+#                         [omamobile] repository; repeat for more packages
 #     --allow-missing   build even if these packages of ours aren't in out/repo
 #                       (say "mesa hyprland libcamera libcamera-ipa
 #                       gst-plugin-libcamera vulkan-panfrost" for a test image
@@ -93,9 +95,13 @@ fi
 KERNEL_OUT=${KERNEL_OUT:-$KERNEL_BASE/out-int}
 VERSION=$(date +%Y.%m.%d)
 ALLOW_MISSING="" KEEP_RAW=0 LOCAL="" CHANNEL="" INSTALL_LINK=0
+extra_packages=()
 while (($#)); do
   case $1 in
     --version) VERSION=${2:?}; shift ;;
+    --add-package)
+      [[ ${2:-} =~ ^[a-z0-9][a-z0-9-]*$ ]] || alarm_die "--add-package needs one package name"
+      extra_packages+=("$2"); shift ;;
     --allow-missing) ALLOW_MISSING=${2:?}; shift ;;
     --keep-raw) KEEP_RAW=1 ;;
     --local) LOCAL=${2:?}; shift ;;
@@ -130,6 +136,10 @@ ROOTFS_PACKAGES=$(sed -n 's/^ROOTFS_PACKAGES="\(.*\)"$/\1/p' "$conf")
 KERNEL_PACKAGE=0
 grep -c 'OMAMOBILE_BOOT_FILES' "packages/$DEVICE_PACKAGE/install" >/dev/null 2>&1 && KERNEL_PACKAGE=1
 [[ $ROOTFS_PACKAGES =~ ^[a-z0-9\ -]*$ ]] || alarm_die "$conf: ROOTFS_PACKAGES may hold only package names"
+for pkg in "${extra_packages[@]}"; do
+  [[ " $ALLOW_MISSING " != *" $pkg "* ]] || alarm_die "a requested package cannot be allowed missing: $pkg"
+  [[ " $ROOTFS_PACKAGES " == *" $pkg "* ]] || ROOTFS_PACKAGES="${ROOTFS_PACKAGES:+$ROOTFS_PACKAGES }$pkg"
+done
 # The install link is offered only where the descriptor says it may be
 # (INSTALL-LINK-PLAN §10): yes once the plan's runbook has passed on the
 # device, test for the runbook's own images, which never follow stable

@@ -51,6 +51,7 @@
 #   USERNAME        required; ^[a-z_][a-z0-9_-]{0,31}$, not reserved, not a
 #                   system account
 #   PASSWORD_HASH   required; sha512-crypt ($6$...), as openssl passwd -6 makes
+#   PARENT_USER     separate key-only administrator; required by a managed image only
 #   HOSTNAME        default omamobile
 #   TIMEZONE        default UTC; a zone under /usr/share/zoneinfo (one this
 #                   phone doesn't have is replaced by UTC, with a warning:
@@ -85,6 +86,19 @@ HASH_RE='^\$6\$(rounds=[0-9]{4,9}\$)?[./A-Za-z0-9]{1,16}\$[./A-Za-z0-9]{86}$'
 SSHKEY_RE='^(ssh-ed25519|ssh-rsa|ecdsa-sha2-nistp(256|384|521)|sk-ssh-ed25519@openssh\.com|sk-ecdsa-sha2-nistp256@openssh\.com) [A-Za-z0-9+/]+={0,3}( [ -~]*)?$'
 TZ_RE='^[A-Za-z0-9_+-]+(/[A-Za-z0-9_+-]+)*$'
 GROUPS_WANTED=(wheel audio video input)
+PROFILE=$ROOT/etc/omamobile/managed-profile
+MANAGED=0
+if [[ -e $PROFILE || -L $PROFILE ]]; then
+  [[ -f $PROFILE && ! -L $PROFILE && $(cat "$PROFILE") =~ ^[a-z][a-z0-9_-]{0,31}$ ]] ||
+    { echo "invalid managed-profile" >&2; exit 1; }
+  MANAGED=1
+  GROUPS_WANTED=(audio video input)
+fi
+# SDDM also calls this when systemd skipped firstboot for lack of answers.
+if [[ ${1:-} == --login-ready ]]; then
+  (( ! MANAGED )) || cmp -s "$PROFILE" "$STATE/managed-ready"
+  exit $?
+fi
 
 # Omarchy setup leaves that don't fit a phone. The rest run as Omarchy runs them.
 SKIP=(
@@ -118,7 +132,7 @@ parse() {
     [[ $value != *[$'\x01'-$'\x1f\x7f']* ]] || die "$file:$n: $key has control characters"
     case $key in
       SSH_KEY) SSH_KEYS+=("$value") ;;
-      USERNAME|PASSWORD_HASH|HOSTNAME|TIMEZONE|WIFI_SSID|WIFI_PSK|CREDENTIAL|FULL_NAME|EMAIL)
+      USERNAME|PARENT_USER|PASSWORD_HASH|HOSTNAME|TIMEZONE|WIFI_SSID|WIFI_PSK|CREDENTIAL|FULL_NAME|EMAIL)
         [[ -z ${C[$key]+x} ]] || die "$file:$n: $key given twice"
         C[$key]=$value ;;
       *) die "$file:$n: unknown key $key" ;;
@@ -145,6 +159,21 @@ validate() {
     die "USERNAME '$u' already exists and wasn't created by firstboot"
   fi
   [[ ${C[PASSWORD_HASH]:-} =~ $HASH_RE ]] || die "PASSWORD_HASH must be a sha512-crypt hash (\$6\$...)"
+  if (( MANAGED )); then
+    local parent=${C[PARENT_USER]:-}
+    [[ $parent =~ $USERNAME_RE && ! $parent =~ $RESERVED && $parent != "$u" ]] ||
+      die "managed profile needs a distinct non-reserved PARENT_USER"
+    ! system_account "$parent" || die "PARENT_USER is a system account"
+    if existing_account "$parent" && [[ $(cat "$STATE/parent" 2>/dev/null) != "$parent" ]]; then
+      die "PARENT_USER already exists and was not created by firstboot"
+    fi
+    [[ ! -f $STATE/user || $(cat "$STATE/user") == "$u" ]] || die "daily account changed during enrollment"
+    [[ ! -f $STATE/parent || $(cat "$STATE/parent") == "$parent" ]] || die "parent account changed during enrollment"
+    (( ${#SSH_KEYS[@]} )) || die "managed enrollment needs a parent SSH public key"
+    [[ ${C[CREDENTIAL]:-pin} == pin ]] || die "managed daily account requires a PIN"
+  elif [[ -v 'C[PARENT_USER]' ]]; then
+    die "PARENT_USER requires a managed image"
+  fi
   C[HOSTNAME]=${C[HOSTNAME]:-omamobile}
   [[ ${C[HOSTNAME]} =~ $HOSTNAME_RE ]] || die "HOSTNAME '${C[HOSTNAME]}' must be 1-63 letters, digits or dashes"
   C[TIMEZONE]=${C[TIMEZONE]:-UTC}
@@ -239,7 +268,10 @@ step() {
   else
     echo "    FAILED ($status)"
     WARNINGS+=("$name")
-    [[ $essential == essential ]] && FATAL=1
+    if [[ $essential == essential ]]; then
+      FATAL=1
+      (( ! MANAGED )) || die "managed enrollment incomplete; the next boot will retry"
+    fi
   fi
   return 0
 }
@@ -276,6 +308,7 @@ s_identity() {
 
 user_groups() {
   local groups=() g
+  if (( MANAGED )); then printf '%s\n' 'audio,video,input'; return; fi
   for g in "${GROUPS_WANTED[@]}" $(cat "$ROOT/var/lib/omarchy/provisioning/groups" 2>/dev/null); do
     [[ $g == docker ]] && continue  # Omarchy keeps docker opt-in
     grep -q "^$g:" "$ROOT/etc/group" 2>/dev/null || continue
@@ -290,11 +323,32 @@ s_user() {
   groups=$(user_groups)
   printf '%s\n' "$U" > "$STATE/user"
   if existing_account "$U"; then
-    usermod -aG "$groups" ${C[FULL_NAME]:+-c "${C[FULL_NAME]}"} "$U"
+    if (( MANAGED )); then
+      usermod -G "$groups" "$U"
+    else
+      usermod -aG "$groups" ${C[FULL_NAME]:+-c "${C[FULL_NAME]}"} "$U"
+    fi
   else
     useradd -m -G "$groups" -s /bin/bash ${C[FULL_NAME]:+-c "${C[FULL_NAME]}"} "$U"
   fi
-  printf '%s:%s\n' "$U" "${C[PASSWORD_HASH]}" | chpasswd -e
+  if (( MANAGED )); then
+    # While provisioning is incomplete, even a console cannot use the daily PIN.
+    usermod -L "$U"
+    local parent=${C[PARENT_USER]}
+    printf '%s\n' "$parent" > "$STATE/parent"
+    if ! existing_account "$parent"; then useradd -m -G wheel -s /bin/bash "$parent"; fi
+    usermod -L "$parent"
+    mkdir -p "$ROOT/etc/sudoers.d"
+    local rules=$ROOT/etc/sudoers.d
+    printf '%s ALL=(ALL:ALL) NOPASSWD: ALL\n' "$parent" > "$rules/.90-parent-admin.new"
+    printf '%s ALL=(ALL:ALL) !ALL\n' "$U" > "$rules/.zz-parent-managed-daily.new"
+    chmod 440 "$rules/.90-parent-admin.new" "$rules/.zz-parent-managed-daily.new"
+    mv -f "$rules/.90-parent-admin.new" "$rules/90-parent-admin"
+    mv -f "$rules/.zz-parent-managed-daily.new" "$rules/zz-parent-managed-daily"
+    visudo -c
+  else
+    printf '%s:%s\n' "$U" "${C[PASSWORD_HASH]}" | chpasswd -e
+  fi
   # root has no password: SSH with the key only (sshd_config.d/10-omamobile.conf)
   usermod -L root
   mkdir -p "$ROOT/etc/sudoers.d"
@@ -323,7 +377,20 @@ s_ssh() {
   local home
   home=$ROOT$(home_of "$U")
   [[ -n $home ]] || return 1
-  if ((${#SSH_KEYS[@]})); then
+  if (( MANAGED )); then
+    local parent=${C[PARENT_USER]} parent_home
+    parent_home=$(home_of "$parent")
+    [[ -n $parent_home ]] || return 1
+    mkdir -p "$ROOT/etc/ssh/sshd_config.d"
+    printf 'AllowUsers %s\nPermitRootLogin no\nAuthenticationMethods publickey\n' "$parent" \
+      > "$ROOT/etc/ssh/sshd_config.d/00-managed-firstboot.conf"
+    if systemctl is-active --quiet sshd.service; then systemctl reload sshd.service; fi
+    local dir=$ROOT$parent_home/.ssh
+    mkdir -p "$dir"; chmod 700 "$dir"
+    (umask 077; printf '%s\n' "${SSH_KEYS[@]}" > "$dir/.firstboot-keys.new")
+    chown "$parent:$parent" "$dir" "$dir/.firstboot-keys.new"
+    mv -f "$dir/.firstboot-keys.new" "$dir/authorized_keys"
+  elif ((${#SSH_KEYS[@]})); then
     add_keys "$ROOT/root/.ssh" root:root
     add_keys "$home/.ssh" "$U:$U"
   fi
@@ -507,23 +574,38 @@ s_user_setup() {
   return $failed
 }
 
+required=optional
+if (( MANAGED )); then
+  required=essential
+  rm -f "$STATE/managed-ready"
+fi
 step "pacman keyring" optional s_keyring
-step "hostname, time zone, locale" optional s_identity
+step "hostname, time zone, locale" "$required" s_identity
 step "user ${U}" essential s_user
 step "SSH keys" essential s_ssh
 step "Omarchy system setup" optional s_omarchy_system
-step "lock screen PAM" optional s_lock_pam
+step "lock screen PAM" "$required" s_lock_pam
 step "services and firewall" essential s_services
 step "Wi-Fi" optional s_wifi
 step "login" essential s_login
-step "user setup" optional s_user_setup
+step "user setup" "$required" s_user_setup
 
 if ((FATAL)); then
   echo "=== firstboot incomplete: ${WARNINGS[*]}; firstboot.conf kept, the next boot tries again ==="
   exit 1
 fi
-rm -f "$CONF"
+if (( MANAGED )); then
+  policy=$ROOT/usr/lib/omamobile/managed-firstboot-policy
+  [[ -f $policy && -x $policy && ! -L $policy ]] || die "managed policy provider missing"
+  "$policy" --daily "$U" --parent "${C[PARENT_USER]}" || die "managed policy failed; login stays locked"
+  printf '%s:%s\n' "$U" "${C[PASSWORD_HASH]}" | chpasswd -e
+  install -m600 "$PROFILE" "$STATE/managed-ready.new"
+  mv -f "$STATE/managed-ready.new" "$STATE/managed-ready"
+fi
+# If power is lost during cleanup, firstboot still has its answers to retry
+# or the guided installer can observe the completed enrollment.
 date -Is > "$STATE/done" 2>/dev/null || date > "$STATE/done"
+rm -f "$CONF"
 if ((${#WARNINGS[@]})); then
   echo "=== firstboot done, with warnings: ${WARNINGS[*]} (rerun the user setup after login: omarchy-provision-user --force) ==="
 else

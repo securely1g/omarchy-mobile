@@ -39,6 +39,7 @@ while (($#)); do
   case $1 in
     -v) [[ $2 != *:/out ]] || work=${2%:/out}; shift ;;
     -e) [[ $2 != DEVICE=* ]] || device=${2#DEVICE=}
+        [[ $2 != ROOTFS_PACKAGES=* ]] || printf '%s\n' "${2#ROOTFS_PACKAGES=}" > "$T/extra-packages.$device"
         [[ $2 != CHANNEL=* ]] || channel=${2#CHANNEL=}
         [[ $2 != KERNEL_PACKAGE=* ]] || kernel_package=${2#KERNEL_PACKAGE=}
         [[ $2 != INSTALL_LINK=* ]] || install_link=${2#INSTALL_LINK=}; shift ;;
@@ -98,6 +99,13 @@ for device in first second; do
   (cd "$R/out" && sha256sum -c "${image##*/}.sha256") >/dev/null
 done
 echo 'ok - different devices build concurrently; duplicate device/version is locked'
+echo 'ROOTFS_PACKAGES="board-package"' >> "$R/device/first/device.conf"
+build first --add-package extra-one --add-package extra-two --add-package board-package > "$t/extra.log" 2>&1 || { cat "$t/extra.log"; fail "extra packages"; }
+[[ $(cat "$t/extra-packages.first") == "board-package extra-one extra-two" ]] || fail "additional signed repo packages complement device packages"
+if build first --add-package 'bad name' > "$t/extra-invalid.log" 2>&1; then fail "accepted two package names as one"; fi
+if build first --add-package extra-one --allow-missing extra-one > "$t/extra-invalid.log" 2>&1; then fail "requested package could be skipped"; fi
+echo 'ok - additional packages are required and keep the board package list'
+
 
 before=$(sha256sum "$R/out/omamobile-rootfs-first-fixture-aarch64.img.zst")
 if FAIL_BUILD=1 build first > "$t/failed.log" 2>&1; then fail "container failure propagates"; fi

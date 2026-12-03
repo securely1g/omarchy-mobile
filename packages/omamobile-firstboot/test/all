@@ -188,6 +188,46 @@ cmp -s "$t/empty.conf" "$R/etc/omamobile/firstboot.conf" || fail "the placeholde
 [[ ! -e $R/var/lib/omamobile/firstboot/done ]] || fail "a placeholder run records no first boot"
 pass "the image's placeholder, unfilled: nothing to do"
 
+# Exercise managed enrollment, including a power-loss-equivalent policy failure.
+(
+  cp -a "$R" "$t/managed"; R=$t/managed; CALLS=$t/managed.calls; : > "$CALLS"
+  fake visudo 'exit 0'
+  marker=$R/etc/omamobile/managed-profile
+  ready() { OMAMOBILE_FIRSTBOOT_ROOT=$R bin/omamobile-firstboot --login-ready; }
+  ready || fail "an ordinary image has no managed login gate"
+  echo homenet > "$marker"
+  ready && fail "no managed desktop before installer answers"
+  good > "$R/etc/omamobile/firstboot.conf"
+  run && fail "a managed image never falls back to single-user enrollment"
+  echo PARENT_USER=guardian >> "$R/etc/omamobile/firstboot.conf"
+  mkdir -p "$R/usr/lib/omamobile" "$R/var/lib/omarchy/provisioning"
+  echo 'wheel docker empower' > "$R/var/lib/omarchy/provisioning/groups"
+  cat > "$R/usr/lib/omamobile/managed-firstboot-policy" <<'EOF'
+#!/bin/sh
+echo "$*" >> "$CALLS.policy"
+test -f "$R/accept-policy"
+EOF
+  chmod +x "$R/usr/lib/omamobile/managed-firstboot-policy"
+  run && fail "provider failure stops managed enrollment"
+  ready && fail "no desktop after provider failure"
+  [[ ! -s $CALLS.secret ]] || fail "daily PIN enabled before policy success"
+  [[ -f $R/etc/omamobile/firstboot.conf ]] || fail "failure keeps answers for retry"
+  grep -q '^useradd -m -G audio,video,input ' "$CALLS" || fail "daily account must have only phone groups"
+  grep -qx 'useradd -m -G wheel -s /bin/bash guardian' "$CALLS" || fail "parent is an independent administrator"
+  grep -qxF "$KEY" "$R/home/guardian/.ssh/authorized_keys" || fail "parent receives key"
+  [[ ! -e $R/root/.ssh/authorized_keys && ! -e $R/home/alice/.ssh/authorized_keys ]] || fail "key scope was widened"
+  grep -qx 'AllowUsers guardian' "$R/etc/ssh/sshd_config.d/00-managed-firstboot.conf" || fail "SSH must be parent only"
+  grep -qx 'alice ALL=(ALL:ALL) !ALL' "$R/etc/sudoers.d/zz-parent-managed-daily" || fail "daily sudo not denied"
+  touch "$R/accept-policy"
+  run || { cat "$t/run.out"; fail "managed enrollment retry failed"; }
+  [[ $(grep -c '^useradd ' "$CALLS") == 2 ]] || fail "retry duplicated an account"
+  [[ $(grep -cxF "$KEY" "$R/home/guardian/.ssh/authorized_keys") == 1 ]] || fail "retry duplicated a key"
+  grep -qx -- '--daily alice --parent guardian' "$CALLS.policy" || fail "provider did not receive actual usernames"
+  ready || fail "verified enrollment should enable the desktop"
+  [[ -s $CALLS.secret && ! -e $R/etc/omamobile/firstboot.conf ]] || fail "successful managed enrollment incomplete"
+)
+pass "managed policy gates the PIN and desktop; retries reuse the two distinct accounts"
+
 # The answers as an installer puts them in the placeholder
 cp "$t/filled.conf" "$R/etc/omamobile/firstboot.conf"
 run || { cat "$t/run.out"; fail "a run with a good conf succeeds"; }

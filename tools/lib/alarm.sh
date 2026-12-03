@@ -211,6 +211,12 @@ alarm_base_image() {
 # this laptop's uid. Prints its tag. $1: the repository root.
 alarm_build_image() {
   local root=$1 base tag hash ctx name keyring
+  # The URL names one architecture's dated repository snapshot. Preserve
+  # pacman's signature checks and its literal $repo substitution.
+  local snapshot=${ALARM_SNAPSHOT_URL:-}
+  if [[ -n $snapshot && ! $snapshot =~ ^https://[A-Za-z0-9.-]+(:[0-9]+)?(/[A-Za-z0-9._~/-]+)?$ ]]; then
+    alarm_die "ALARM_SNAPSHOT_URL needs an HTTPS repository base URL"
+  fi
   base=$(alarm_base_image)
   keyring=$(alarm_omarchy_keyring) || exit 1
   ctx=$(mktemp -d)
@@ -219,6 +225,9 @@ alarm_build_image() {
   if [[ -n $ALARM_LOCAL_KEY ]]; then
     [[ -f $ALARM_LOCAL_KEY ]] || alarm_die "no local key $ALARM_LOCAL_KEY"
     cp "$ALARM_LOCAL_KEY" "$ctx/local.asc"
+  fi
+  if [[ -n $snapshot ]]; then
+    printf 'Server = %s/$repo\n' "${snapshot%/}" > "$ctx/arch-mirrorlist"
   fi
   cp "$root/tools/lib/alarm-setup" "$ctx/setup"
   hash=$( (echo "$base $OMARCHY_CHANNEL $(id -u)"; cat "$ctx"/*) | sha256sum | cut -c1-16)

@@ -102,7 +102,7 @@
 #                      ~/.local/state/omamobile-install/<codename>). The
 #                      record holds a SHA-256 of the phone's serial number:
 #                      keep it to yourself, like the radio backup
-#     --reinstall, --bootloader-slots-match VERSION, --unsigned, --work DIR
+#     --reinstall, --bootloader-slots-match VERSION, --unsigned, --work DIR, --parent-user USER
 #                      passed to tools/install-phone (see its --help). A
 #                      release needs none of them: a phone on slot B is
 #                      asked about ("Is this phone already running Omamobile?"),
@@ -228,7 +228,7 @@ device="" pass=()
 declare -A given=()
 while (($#)); do
   case $1 in
-    --factory-zip|--ssh-key|--backup-dir|--state|--bootloader-slots-match|--work|--images|--rootfs|--device)
+    --factory-zip|--ssh-key|--backup-dir|--state|--bootloader-slots-match|--work|--images|--rootfs|--device|--parent-user)
       [[ -z ${given[$1]:-} ]] || die "$1 is given twice: give it once"
       given[$1]=1 ;;&
     --dry-run) dry=1 ;;
@@ -240,7 +240,7 @@ while (($#)); do
     --backup-dir) backup_parent=${2:?}; shift ;;
     --state) state_dir=${2:?}; shift ;;
     --reinstall|--unsigned) pass+=("$1") ;;
-    --bootloader-slots-match|--work|--images|--rootfs) pass+=("$1" "${2:?}"); shift ;;
+    --bootloader-slots-match|--work|--images|--rootfs|--parent-user) pass+=("$1" "${2:?}"); shift ;;
     --device) device=${2:?}; shift ;;
     -h|--help) awk 'NR > 2 && !/^#/ { exit } NR > 2 { sub(/^# ?/, ""); print }' "${BASH_SOURCE[0]}"; exit 0 ;;
     *) die "unknown argument $1 (see --help)" ;;
@@ -1724,7 +1724,7 @@ owner_answers() {
     else break; fi
   done
   while true; do
-    ask_secret "    A PIN or password to unlock the phone (digits only gives a PIN pad): "
+    ask_secret "    A PIN or password to unlock the phone (managed phones require a numeric PIN): "
     password=$REPLY
     ask_secret "    The same again: "
     again=$REPLY
@@ -1768,7 +1768,8 @@ feed() {
 # Always with --serial: tools/install-phone then refuses every phone but the
 # one step 3 looked at, whatever is connected by the time it looks
 install_phone() {
-  feed "$1" 2>/dev/null | OMAMOBILE_INSTALL_GUIDED=1 bash "$INSTALL_PHONE" "${@:2}" --serial "$serial" "${pass[@]}"
+  feed "$1" 2>/dev/null | OMAMOBILE_INSTALL_GUIDED=1 OMAMOBILE_GUIDED_ACCOUNT_FD=3 \
+    bash "$INSTALL_PHONE" "${@:2}" --serial "$serial" "${pass[@]}" 3>"$scratch/install-parent"
 }
 # Once the phone is written, the rest of the install talks to whatever
 # answers at the phone's USB address. The phone being installed is in
@@ -1794,6 +1795,10 @@ step_write() {
   install_phone "$CODENAME" --dry-run ||
     stop "The dry run stopped (the message above says why)."
   if ((dry)); then return 0; fi
+  local managed_parent
+  managed_parent=$(cat "$scratch/install-parent")
+  [[ -z $managed_parent || $managed_parent =~ ^[a-z_][a-z0-9_-]{0,31}$ ]] || die "invalid firstboot parent account"
+  if [[ -n $managed_parent || -n ${S[managed_parent]:-} ]]; then put managed_parent "$managed_parent"; fi
   if ((fmt2)); then
     guide "That was the dry run: the phone is unchanged. The lines above that begin" \
       "\"would run\" are everything the install writes: the Omamobile system on" \
@@ -1809,6 +1814,7 @@ step_write() {
   typed=$REPLY
   [[ $typed == "$CODENAME" ]] || stop "Not confirmed, so the install stops here."
   nothing_at_usb_address
+  if [[ -n $managed_parent ]]; then OMAMOBILE_SSH_MANAGED_PARENT=$managed_parent nothing_at_usb_address; fi
   same_phone
   put write started
   local rc=0
@@ -2289,6 +2295,8 @@ step_preflight
 warning_then_phone
 step_factory
 step_write
+# This non-secret username also survives resuming a completed write in a new shell.
+if [[ -n ${S[managed_parent]:-} ]]; then export OMAMOBILE_SSH_MANAGED_PARENT=${S[managed_parent]}; fi
 if ((dry)); then
   step_network
   say "Dry run done: nothing was written to the phone, added to this computer or recorded"

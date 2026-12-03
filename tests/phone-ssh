@@ -24,11 +24,24 @@ SH
 chmod +x "$scratch/ip"
 real_ssh=$(command -v ssh || true)
 export PATH="$scratch:$PATH"
-unset OMAMOBILE_SSH_HOST OMAMOBILE_SSH_KEY OMAMOBILE_SSH_KNOWN_HOSTS OMAMOBILE_SSH_SHARE OMAMOBILE_SSH_HOST_KEY_ALIAS OMAMOBILE_SSH_CONFIG OMAMOBILE_SSH_INTERFACE
+unset OMAMOBILE_SSH_MANAGED_PARENT OMAMOBILE_SSH_HOST OMAMOBILE_SSH_KEY OMAMOBILE_SSH_KNOWN_HOSTS OMAMOBILE_SSH_SHARE OMAMOBILE_SSH_HOST_KEY_ALIAS OMAMOBILE_SSH_CONFIG OMAMOBILE_SSH_INTERFACE
 tools/phone-ssh 'printf "%s" "$HOME"' >"$scratch/default"
 grep -Fx root@172.16.42.1 "$scratch/default" >/dev/null
 grep -Fx 'printf "%s" "$HOME"' "$scratch/default" >/dev/null
 grep -Fx ConnectTimeout=6 "$scratch/default" >/dev/null
+# A managed install uses the parent's key and passes the complete command
+# as a single shell argument to sudo, including quotes, pipes and newlines.
+managed_command=$'printf "%s" "$HOME" | cat\ntrue'
+OMAMOBILE_SSH_MANAGED_PARENT=guardian tools/phone-ssh --fresh "$managed_command" > "$scratch/managed"
+grep -Fx guardian@172.16.42.1 "$scratch/managed" >/dev/null
+remote=$(tail -1 "$scratch/managed")
+(
+  sudo() {
+    [[ $# == 5 && $1 == -nH && $2 == -- && $3 == /bin/bash && $4 == -c && $5 == "$managed_command" ]]
+  }
+  eval "$remote"
+)
+if OMAMOBILE_SSH_MANAGED_PARENT='invalid account' tools/phone-ssh true >/dev/null 2>&1; then exit 1; fi
 # Default stays as today: no host-key state (the USB address is answered by
 # several SSH servers by design: the initramfs's dropbear, the installed system).
 grep -Fx StrictHostKeyChecking=no "$scratch/default" >/dev/null
