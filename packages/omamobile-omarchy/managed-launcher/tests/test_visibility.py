@@ -115,14 +115,15 @@ class LauncherTests(unittest.TestCase):
             visibility.entries(["missing.desktop"], system, local, user, templates, "home/mobile")
 
     def test_refresh_rejects_modified_original(self):
-        original = (HERE / "fixtures/refresh-4.5.0").read_bytes()
-        with self.assertRaisesRegex(ValueError, r"expected the Omarchy 4\.5\.0 original"):
-            visibility.patched_refresh(original + b"\n")
+        for fixture in ("refresh-4.5.0", "refresh-4.5.0-3-aarch64"):
+            original = (HERE / "fixtures" / fixture).read_bytes()
+            with self.subTest(fixture=fixture), self.assertRaisesRegex(ValueError, r"expected the Omarchy 4\.5\.0 original"):
+                visibility.patched_refresh(original + b"\n")
 
-    def fixture(self):
+    def fixture(self, name="refresh-4.5.0"):
         directory = tempfile.TemporaryDirectory()
         self.addCleanup(directory.cleanup)
-        return RefreshFixture(Path(directory.name), HERE / "fixtures/refresh-4.5.0")
+        return RefreshFixture(Path(directory.name), HERE / "fixtures" / name)
 
     def assert_refreshes(self, fixture):
         result = fixture.run()
@@ -139,6 +140,19 @@ class LauncherTests(unittest.TestCase):
         f.profile.write_text("{}")
         self.assertNotEqual(f.run().returncode, 0)
         self.assertEqual((f.apps / "music.desktop").read_text(), "stock")
+
+    def test_signed_aarch64_release_uses_its_own_stock_and_managed_paths(self):
+        f = self.fixture("refresh-4.5.0-3-aarch64")
+        self.assert_refreshes(f)
+        self.assertEqual((f.apps / "music.desktop").read_text(), "stock")
+        self.assertEqual((f.apps / "Alacritty.desktop").read_text(), "stock terminal")
+        f.enroll()
+        f.set_apps("camera.desktop")
+        self.assert_refreshes(f)
+        self.assertIn("Hidden=true", (f.apps / "music.desktop").read_text())
+        self.assertIn("Exec=camera %U", (f.apps / "camera.desktop").read_text())
+        self.assertTrue((f.root / "db-updated").is_file())
+        self.assertFalse((f.root / "mise-ran").exists())
 
     def test_locked_refresh_uses_live_ids_and_exact_system_commands(self):
         f = self.fixture()
