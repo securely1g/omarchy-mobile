@@ -7,10 +7,15 @@ stay available as trusted sources.
 
 During provisioning, call `visibility.patched_refresh` on the stock
 `/usr/bin/omarchy-refresh-applications` and install the returned bytes. The
-builder checks the original command against its Omarchy 4.5.0 hash.
+builder accepts the exact Omarchy 4.5.0 scripts in its two test fixtures.
+The 403-byte phone fixture comes from `usr/bin/omarchy-refresh-applications`
+in the signed November `omarchy-4.5.0-3-aarch64.pkg.tar.zst` (package
+SHA-256 `d367067c1e35d6e99f7cd921e0a55ec6e46cb0d2bc681b1a4b39254c8c0416e7`).
+The 524-byte fixture includes the upstream mise setup step.
 It embeds the Python refresh code in that command, so the image
 receipt covers the code that runs at login. On ordinary systems the stock
-launcher copies, optional terminal entry, database update and mise setup still run.
+launcher copies and database update still run, along with the optional terminal
+entry and any mise setup supplied by the input script.
 
 ## Application policy
 
