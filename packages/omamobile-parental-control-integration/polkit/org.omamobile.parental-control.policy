@@ -1,0 +1,27 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- SPDX-License-Identifier: MIT -->
+<!DOCTYPE policyconfig PUBLIC "-//freedesktop//DTD polkit Policy Configuration 1.0//EN"
+  "http://www.freedesktop.org/standards/PolicyKit/1/policyconfig.dtd">
+<policyconfig>
+  <action id="org.omamobile.parental-control.manage">
+    <description>Access the local Parental Control helper</description>
+    <message>Authentication is required to access the local Parental Control helper</message>
+    <defaults>
+      <allow_any>no</allow_any>
+      <allow_inactive>no</allow_inactive>
+      <allow_active>no</allow_active>
+    </defaults>
+    <annotate key="org.freedesktop.policykit.exec.path">/usr/libexec/omamobile-parental-control</annotate>
+  </action>
+  <action id="org.omamobile.parental-control.set-up">
+    <description>Set up or recover the local parent PIN</description>
+    <message>An administrator must approve setting the parent PIN</message>
+    <defaults>
+      <allow_any>no</allow_any>
+      <allow_inactive>no</allow_inactive>
+      <allow_active>auth_admin</allow_active>
+    </defaults>
+    <annotate key="org.freedesktop.policykit.exec.path">/usr/libexec/omamobile-parental-control-admin</annotate>
+    <annotate key="org.freedesktop.policykit.exec.argv1">set-up</annotate>
+  </action>
+</policyconfig>

@@ -1,0 +1,16 @@
+// SPDX-License-Identifier: MIT
+polkit.addRule(function(action, subject) {
+  var manage = action.id === "org.omamobile.parental-control.manage";
+  var setup = action.id === "org.omamobile.parental-control.set-up";
+  if (!manage && !setup) {
+    return;
+  }
+
+  var program = manage ? "/usr/libexec/omamobile-parental-control"
+                         : "/usr/libexec/omamobile-parental-control-admin";
+  if (!subject.local || !subject.active || action.lookup("program") !== program ||
+      action.lookup("user") !== "root") {
+    return polkit.Result.NO;
+  }
+  return manage ? polkit.Result.YES : polkit.Result.AUTH_ADMIN;
+});

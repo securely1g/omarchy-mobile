@@ -1,0 +1,304 @@
+#!/usr/bin/python3 -I
+# SPDX-License-Identifier: MIT
+"""Run offline tests for the packaged local app filter."""
+
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import redirect_stdout
+import hashlib
+import importlib.util
+from io import StringIO
+import json
+import os
+from pathlib import Path
+import shutil
+import stat
+import subprocess
+import sys
+import tempfile
+import unittest
+from unittest.mock import patch
+import xml.etree.ElementTree as ET
+
+
+PACKAGE = Path(__file__).resolve().parent.parent
+SPEC = importlib.util.spec_from_file_location("operations", PACKAGE / "operations.py")
+ops = importlib.util.module_from_spec(SPEC)
+sys.dont_write_bytecode = True
+SPEC.loader.exec_module(ops)
+
+
+def app(desktop_id, name):
+    return {"id": desktop_id, "name": name, "icon": "camera-photo", "suggested": False}
+
+
+class LocalControlTests(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.root = Path(temp.name)
+        self.fd = os.open(self.root, ops.DIRECTORY_FLAGS)
+        self.addCleanup(os.close, self.fd)
+        self.storage = ops.TrustedDirectory(self.fd, owner=os.geteuid())
+        self.apps = [
+            app("omacam.desktop", "Camera"),
+            app("org.omamobile.Phone.desktop", "Phone"),
+            app(ops.MANAGER_ID, "Parental Control"),
+        ]
+        self.clock = 1_000
+        self.control = self.make_controller()
+
+    def make_controller(self, compatible=True):
+        return ops.ParentalControl(
+            self.storage, lambda: self.apps, lambda: compatible, lambda: self.clock
+        )
+
+    def failure(self, error, verb, **request):
+        with self.assertRaisesRegex(ops.Rejected, "^" + error + "$"):
+            self.control.run(verb, request)
+
+    def setup_pin(self, pin="816973"):
+        self.assertEqual({"ok": True}, self.control.run("set-up", {"new_pin": pin}))
+
+    def read(self, name):
+        return json.loads((self.root / name).read_text())
+
+    def test_initial_setup_and_disable_preserve_choices(self):
+        self.assertEqual({"initialized": False}, self.control.run("status", {}))
+        self.failure("not-configured", "unlock", pin="816973")
+        self.setup_pin()
+        self.assertEqual({"initialized": True}, self.control.run("status", {}))
+        self.assertEqual(
+            {"enabled": False, "allowed": [], "apps": self.apps},
+            self.control.run("unlock", {"pin": "816973"}),
+        )
+        policy = self.root / ops.POLICY_FILE
+        self.assertFalse(policy.exists())
+        self.assertEqual(
+            {"ok": True},
+            self.control.run("apply", {"pin": "816973", "allowed": [ops.MANAGER_ID, "omacam.desktop"]}),
+        )
+        self.assertEqual(0o644, stat.S_IMODE(policy.stat().st_mode))
+        self.assertEqual(
+            {"version": 1, "enabled": True, "allowed": ["omacam.desktop"]},
+            self.read(ops.POLICY_FILE),
+        )
+        self.assertEqual({"ok": True}, self.control.run("disable", {"pin": "816973"}))
+        self.assertEqual(
+            {"version": 1, "enabled": False, "allowed": ["omacam.desktop"]},
+            self.read(ops.POLICY_FILE),
+        )
+        self.control.run("apply", {"pin": "816973", "allowed": []})
+        self.assertEqual(
+            {"version": 1, "enabled": True, "allowed": []},
+            self.read(ops.POLICY_FILE),
+        )
+
+    def test_persisted_attempt_limit_and_admin_recovery(self):
+        self.setup_pin()
+        self.control.run("apply", {"pin": "816973", "allowed": ["omacam.desktop"]})
+        original = (self.root / ops.POLICY_FILE).read_bytes()
+        record = self.root / ops.CREDENTIAL_FILE
+        initial = self.read(ops.CREDENTIAL_FILE)
+        self.assertEqual(0o600, stat.S_IMODE(record.stat().st_mode))
+        self.assertNotIn("816973", initial.values())
+        for _ in range(5):
+            self.failure("invalid-pin", "disable", pin="314259")
+        self.assertEqual(1_030, self.read(ops.CREDENTIAL_FILE)["blocked_until"])
+        self.control = self.make_controller()
+        self.failure("rate-limited", "apply", pin="816973", allowed=[])
+        self.clock = 1_030
+        self.failure("invalid-pin", "unlock", pin="314259")
+        self.assertEqual(1_090, self.read(ops.CREDENTIAL_FILE)["blocked_until"])
+        self.setup_pin("135792")
+        recovered = self.read(ops.CREDENTIAL_FILE)
+        self.assertEqual(0, recovered["failures"])
+        self.assertNotEqual(initial["salt"], recovered["salt"])
+        self.assertTrue(self.control.run("unlock", {"pin": "135792"})["enabled"])
+        self.failure("invalid-pin", "unlock", pin="816973")
+        self.assertEqual(original, (self.root / ops.POLICY_FILE).read_bytes())
+
+    def test_pin_change_reauthenticates(self):
+        self.setup_pin()
+        self.failure("invalid-pin", "change-pin", pin="314259", new_pin="135792")
+        self.control.run("change-pin", {"pin": "816973", "new_pin": "135792"})
+        self.failure("invalid-pin", "unlock", pin="816973")
+        self.assertEqual([], self.control.run("unlock", {"pin": "135792"})["allowed"])
+        self.assertEqual(0, self.read(ops.CREDENTIAL_FILE)["failures"])
+
+    def test_install_gate_and_unknown_apps_leave_policy_unchanged(self):
+        self.setup_pin()
+        self.control.run("apply", {"pin": "816973", "allowed": ["omacam.desktop"]})
+        original = (self.root / ops.POLICY_FILE).read_bytes()
+        self.failure("invalid-app", "apply", pin="816973", allowed=["unknown.desktop"])
+        self.control = self.make_controller(compatible=False)
+        self.failure("launcher-unavailable", "apply", pin="816973", allowed=[])
+        self.failure("launcher-unavailable", "disable", pin="816973")
+        self.assertEqual(original, (self.root / ops.POLICY_FILE).read_bytes())
+
+    def test_failed_atomic_replace_preserves_policy_and_cleans_tempfile(self):
+        self.setup_pin()
+        self.control.run("apply", {"pin": "816973", "allowed": ["omacam.desktop"]})
+        path = self.root / ops.POLICY_FILE
+        previous = path.read_bytes()
+        with patch.object(ops.os, "replace", side_effect=OSError("synthetic I/O error")):
+            with self.assertRaises(OSError):
+                self.control.run("apply", {"pin": "816973", "allowed": []})
+        self.assertEqual(previous, path.read_bytes())
+        self.assertEqual([], list(self.root.glob(".launcher.json.*")))
+
+    def test_untrusted_storage_is_not_followed(self):
+        self.setup_pin()
+        safe = self.root / ops.CREDENTIAL_FILE
+        safe.chmod(0o644)
+        self.failure("unavailable", "status")
+        self.failure("unavailable", "set-up", new_pin="135792")
+        safe.rename(self.root / "original.json")
+        safe.symlink_to(self.root / "original.json")
+        with self.assertRaises(OSError):
+            self.control.run("unlock", {"pin": "816973"})
+
+    def test_concurrent_failures_count_only_once_each(self):
+        self.setup_pin()
+
+        def invalid_pin(_):
+            try:
+                self.make_controller().run("unlock", {"pin": "314259"})
+            except ops.Rejected as exc:
+                return str(exc)
+            raise AssertionError("Incorrect PIN was accepted")
+
+        with ThreadPoolExecutor(max_workers=6) as pool:
+            outcomes = list(pool.map(invalid_pin, range(6)))
+        self.assertEqual(5, outcomes.count("invalid-pin"))
+        self.assertEqual(1, outcomes.count("rate-limited"))
+        self.assertEqual(5, self.read(ops.CREDENTIAL_FILE)["failures"])
+
+
+class InputsAndPackageTests(unittest.TestCase):
+    def test_request_is_bounded_and_strict(self):
+        self.assertEqual(
+            {"pin": "816973", "allowed": []},
+            ops.request_from_bytes("apply", b'{"pin":"816973","allowed":[]}'),
+        )
+        invalid = [
+            b'{"pin":"816973","pin":"135792","allowed":[]}',
+            b'{"pin":"816973","allowed":[]} {}',
+            b'{"pin":816973,"allowed":[]}',
+            json.dumps({"pin": "１２３４５６", "allowed": []}).encode(),
+            b'{"pin":"816973","allowed":["../Camera.desktop"]}',
+            b'{"pin":"816973","allowed":["omacam.desktop","omacam.desktop"]}',
+            b'{"pin":"816973","allowed":[],"extra":true}',
+            b" " * (ops.MAX_REQUEST + 1),
+        ]
+        for raw in invalid:
+            with self.subTest(raw=raw[:90]), self.assertRaisesRegex(ops.Rejected, "invalid-request"):
+                ops.request_from_bytes("apply", raw)
+
+    def test_inventory_ignores_hidden_terminal_and_untrusted_desktop_entries(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            template = "[Desktop Entry]\nType=Application\nName={}\nIcon=camera-photo\nExec=/bin/false %f\n"
+            entries = {
+                "omacam.desktop": template.format("Camera"),
+                "org.homenet.ParentalControl.desktop": template.format("Parental Control"),
+                "terminal.desktop": template.format("Terminal") + "Terminal=true\n",
+                "hidden.desktop": template.format("Hidden") + "NoDisplay=true\n",
+                "bad.desktop": "[Desktop Entry]\nName=no Type\n",
+                "outside.desktop": template.format("Writable"),
+            }
+            for name, content in entries.items():
+                (root / name).write_text(content)
+                (root / name).chmod(0o644)
+            (root / "outside.desktop").chmod(0o666)
+            (root / "link.desktop").symlink_to(root / "omacam.desktop")
+            fd = os.open(root, ops.DIRECTORY_FLAGS)
+            try:
+                apps = ops.application_inventory(ops.TrustedDirectory(fd, owner=os.geteuid()))
+            finally:
+                os.close(fd)
+        self.assertEqual(
+            [
+                dict(app("omacam.desktop", "Camera"), suggested=True),
+                app(ops.MANAGER_ID, "Parental Control"),
+            ],
+            apps,
+        )
+
+    def test_install_gate_validates_every_hash_and_both_refresh_hooks(self):
+        contents = {path: str(path).encode() for path in ops.LAUNCHER_FILES}
+        contents.update({path: ops.REFRESH_MARKER for path in ops.REFRESH})
+        contents[ops.RECEIPT] = json.dumps(
+            {
+                "version": 1,
+                "shell_root": "/usr/share/omarchy/shell",
+                "files": [
+                    {
+                        "target": str(path),
+                        "dynamic_policy": False,
+                        "after_sha256": hashlib.sha256(contents[path]).hexdigest(),
+                    }
+                    for path in ops.LAUNCHER_FILES
+                ],
+            }
+        ).encode()
+
+        def read(path, mode=None):
+            if path == ops.RECEIPT:
+                self.assertEqual(0o600, mode)
+            return contents[path]
+
+        self.assertTrue(ops.launcher_supported(read))
+        for path in (*ops.LAUNCHER_FILES, *ops.REFRESH):
+            with self.subTest(path=path), patch.dict(contents, {path: b"stock"}):
+                self.assertFalse(ops.launcher_supported(read))
+
+    def test_privileged_entry_points_refuse_wrong_authority_or_verb(self):
+        for uid, args, admin, error in (
+            (1000, ["status"], False, "not-authorized"),
+            (0, ["set-up"], False, "invalid-request"),
+            (0, ["apply"], True, "invalid-request"),
+            (0, ["status", "extra"], False, "invalid-request"),
+        ):
+            with self.subTest(args=args), patch.object(ops.os, "geteuid", return_value=uid), patch.object(
+                sys, "argv", ["/helper", *args]
+            ):
+                stream = StringIO()
+                with redirect_stdout(stream):
+                    self.assertEqual(0, ops.main(admin))
+                self.assertEqual({"error": error}, json.loads(stream.getvalue()))
+
+    def test_policy_actions_and_staged_files(self):
+        with tempfile.TemporaryDirectory() as temp:
+            subprocess.run([str(PACKAGE / "install"), temp], check=True)
+            stage = Path(temp)
+            paths = [
+                "/usr/libexec/omamobile-parental-control",
+                "/usr/libexec/omamobile-parental-control-admin",
+            ]
+            for path in paths:
+                self.assertEqual(0o755, stat.S_IMODE((stage / path[1:]).stat().st_mode))
+            staged_state = stage / str(ops.STATE_DIR)[1:]
+            self.assertEqual([], list(staged_state.iterdir()))
+            self.assertEqual(0o755, stat.S_IMODE(staged_state.stat().st_mode))
+            xml = stage / "usr/share/polkit-1/actions/org.omamobile.parental-control.policy"
+            normal, admin = ET.parse(xml).findall("action")
+            for action, path in zip((normal, admin), paths):
+                self.assertEqual(
+                    path,
+                    action.findtext("annotate[@key='org.freedesktop.policykit.exec.path']"),
+                )
+                self.assertEqual("no", action.findtext("defaults/allow_inactive"))
+                self.assertEqual("no", action.findtext("defaults/allow_any"))
+            self.assertEqual("no", normal.findtext("defaults/allow_active"))
+            self.assertEqual("auth_admin", admin.findtext("defaults/allow_active"))
+            self.assertEqual(
+                "set-up", admin.findtext("annotate[@key='org.freedesktop.policykit.exec.argv1']")
+            )
+            node = shutil.which("node")
+            if node:
+                rule = stage / "usr/share/polkit-1/rules.d/40-omamobile-parental-control.rules"
+                subprocess.run([node, "--check"], input=rule.read_bytes(), check=True)
+
+
+if __name__ == "__main__":
+    unittest.main(verbosity=2)
