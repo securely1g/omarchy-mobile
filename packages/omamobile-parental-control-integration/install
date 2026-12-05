@@ -1,0 +1,41 @@
+#!/usr/bin/python3 -I
+# SPDX-License-Identifier: MIT
+"""Stage the helper and its package-owned directories."""
+
+from pathlib import Path
+import shutil
+import sys
+
+if len(sys.argv) != 2:
+    sys.exit("Usage: install DESTDIR")
+dest = Path(sys.argv[1])
+if not dest.is_absolute() or dest.resolve() == Path("/"):
+    sys.exit("DESTDIR must be a dedicated absolute staging directory")
+
+source = Path(__file__).resolve().parent
+files = (
+    ("bin/omamobile-parental-control", "usr/libexec/omamobile-parental-control", 0o755),
+    ("bin/omamobile-parental-control-admin", "usr/libexec/omamobile-parental-control-admin", 0o755),
+    ("operations.py", "usr/lib/omamobile/parental-control/operations.py", 0o644),
+    (
+        "polkit/org.omamobile.parental-control.policy",
+        "usr/share/polkit-1/actions/org.omamobile.parental-control.policy",
+        0o644,
+    ),
+    (
+        "polkit/40-omamobile-parental-control.rules",
+        "usr/share/polkit-1/rules.d/40-omamobile-parental-control.rules",
+        0o644,
+    ),
+    ("LICENSE", "usr/share/licenses/omamobile-parental-control-integration/LICENSE", 0o644),
+    ("README.md", "usr/share/doc/omamobile-parental-control-integration/README.md", 0o644),
+)
+for origin, relative, mode in files:
+    target = dest / relative
+    target.parent.mkdir(parents=True, exist_ok=True)
+    shutil.copyfile(source / origin, target)
+    target.chmod(mode)
+
+state = dest / "var/lib/omamobile-parental-control"
+state.mkdir(parents=True, exist_ok=True)
+state.chmod(0o755)
