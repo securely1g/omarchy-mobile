@@ -13,7 +13,7 @@
      var entry = entryFor(appId)
      if (!entry || !entry.id) return false
 -    if (parentUiPolicy.applicationAllowlistActive) {
-+    if (parentUiPolicy.filterApplications || parentUiPolicy.isAdminId(appId)) {
++    if (parentUiPolicy.filterApplications || (parentUiPolicy.adminEntry && parentUiPolicy.isAdminId(appId))) {
        if (!appLibrary) return false
        appLibrary.launch(entry.id, appLibrary.entryName(entry))
        return true
@@ -53,7 +53,7 @@
 -    if (parentManaged && !parentUiPolicy.allowsApplication(entry.id)) return "managed"
 -    if (parentUiPolicy.applicationAllowlistActive) {
 +    if (!parentUiPolicy.allowsApplication(entry.id)) return "managed"
-+    if (parentUiPolicy.filterApplications || parentUiPolicy.isAdminId(entry.id)) {
++    if (parentUiPolicy.filterApplications || (parentUiPolicy.adminEntry && parentUiPolicy.isAdminId(entry.id))) {
        if (!appLibrary) return "managed"
        appLibrary.launch(entry.id, appLibrary.entryName(entry))
        dismiss()
@@ -89,7 +89,7 @@
      var id = String(desktopId || "")
      if (!id) return
 -    if (parentUiPolicy.applicationAllowlistActive) {
-+    if (parentUiPolicy.filterApplications || parentUiPolicy.isAdminId(id)) {
++    if (parentUiPolicy.filterApplications || (parentUiPolicy.adminEntry && parentUiPolicy.isAdminId(id))) {
        var file = parentUiPolicy.applicationFile(id)
        if (!file) return
        root.beginLaunchFeedback(name)
