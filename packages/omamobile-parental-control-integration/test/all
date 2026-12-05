@@ -225,6 +225,12 @@ class InputsAndPackageTests(unittest.TestCase):
         )
 
     def test_install_gate_validates_every_hash_and_both_refresh_hooks(self):
+        shared_policy = Path("/usr/share/omamobile/managed-ui")
+        required_shared = {
+            shared_policy / name
+            for name in ("ManagedUiPolicy.qml", "Policy.js", "qmldir")
+        }
+        self.assertLessEqual(required_shared, set(ops.LAUNCHER_FILES))
         contents = {path: str(path).encode() for path in ops.LAUNCHER_FILES}
         contents.update({path: ops.REFRESH_MARKER for path in ops.REFRESH})
         contents[ops.RECEIPT] = json.dumps(
