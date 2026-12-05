@@ -14,12 +14,26 @@ QtObject {
   readonly property bool valid: snapshot.valid === true
   readonly property string reason: String(snapshot.reason || "")
   readonly property bool applicationAllowlistActive: locked && (!valid || Array.isArray(snapshot.allowedDesktopIds))
+  readonly property var launcherAllowed: LauncherPolicy.allowed
+  readonly property var adminEntry: LauncherPolicy.adminInstalled ? LauncherPolicy.adminEntry : null
+  readonly property bool filterApplications: applicationAllowlistActive || launcherAllowed !== null
+
+  function isAdminId(id) {
+    return Policy.systemDesktopFile(id, [LauncherPolicy.adminId]) !== ""
+  }
 
   function applicationFile(id) {
+    if (isAdminId(id)) return adminEntry ? "/usr/share/applications/" + LauncherPolicy.adminId : ""
+    if (launcherAllowed !== null) {
+      var path = Policy.systemDesktopFile(id, launcherAllowed)
+      if (!path || !valid || (locked && !applicationAllowlistActive && !Policy.allowsApplication(id))) return ""
+      if (applicationAllowlistActive && !Policy.systemDesktopFile(id, snapshot.allowedDesktopIds)) return ""
+      return path
+    }
     return applicationAllowlistActive && valid ? Policy.systemDesktopFile(id, snapshot.allowedDesktopIds) : ""
   }
   function allowsApplication(id) {
-    if (applicationAllowlistActive) return applicationFile(id) !== ""
+    if (isAdminId(id) || filterApplications) return applicationFile(id) !== ""
     return !locked || Policy.allowsApplication(id)
   }
   function actionMode(group, action) { return Policy.actionMode(snapshot, group, action) }
