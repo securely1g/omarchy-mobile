@@ -26,6 +26,9 @@ LOCK_FILE = ".lock"
 RECEIPT = Path("/etc/omamobile/parent-ui-install.json")
 LAUNCHER_FILES = (
     Path("/usr/share/omamobile/managed-ui/LauncherPolicy.qml"),
+    Path("/usr/share/omamobile/managed-ui/ManagedUiPolicy.qml"),
+    Path("/usr/share/omamobile/managed-ui/Policy.js"),
+    Path("/usr/share/omamobile/managed-ui/qmldir"),
     Path("/usr/share/omarchy/shell/services/AppLibrary.qml"),
     Path("/usr/share/omamobile/shell/plugins/omamobile.launcher/Launcher.qml"),
     Path("/usr/share/omamobile/shell/plugins/omamobile.home/Home.qml"),
