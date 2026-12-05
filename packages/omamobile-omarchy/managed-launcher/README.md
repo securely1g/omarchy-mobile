@@ -19,6 +19,22 @@ entry and any mise setup supplied by the input script.
 
 ## Application policy
 
+An enrolled image with the child-phone Parental Control app also reads
+`/var/lib/omamobile-parental-control/launcher.json`. A version 1 document
+contains `enabled` and a list of canonical desktop IDs in `allowed`.
+An enabled selection can narrow the image policy. A missing file or a
+disabled selection leaves the image policy in force. An unreadable, invalid
+or untrusted existing file makes the selection empty. The package-owned
+`org.homenet.ParentalControl.desktop` stays available for recovery, including
+when a local override hides the app or supplies a different command.
+
+The managed Shell watches the public file and refreshes desktop entries in
+the signed-in account after a change. Its drawer and pinned home icons also
+apply the selection directly. The ordinary user process rechecks the file
+and the image policy before starting an approved system desktop entry. These
+hooks cover the managed launcher and its XDG refresh. An ordinary stock
+Shell requires the managed overlay before it can enforce this selection.
+
 On an enrolled image, set `allowedDesktopIds` in the root-owned
 `/etc/omamobile/parent-ui-policy.json` used by the Shell. An example that
 allows two installed apps follows.

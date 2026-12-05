@@ -105,6 +105,14 @@ helper validates the device, revision, schedule and any time-limited grant.
 Subsequent syncs update just `screenTime` in this file. Installing or rolling
 back the UI overlay preserves the live schedule and grants.
 
+The managed drawer, home page and application library also honor the
+child phone's optional launcher selection. The read-only probe and exact
+system-file launch check ship in `omamobile-omarchy` 0.1.51.10. Install the
+matching package and generated refresh command with this overlay. The
+Parental Control tile uses the trusted system desktop file even when the
+child selection is empty. See the
+[managed launcher](../../omamobile-omarchy/managed-launcher/README.md).
+
 To run the policy and native handler regressions against a generated bundle,
 use the package's tests from the Mobile checkout.
 

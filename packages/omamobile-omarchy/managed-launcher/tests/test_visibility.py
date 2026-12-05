@@ -3,10 +3,12 @@ import fcntl
 import json
 import os
 from pathlib import Path
+import runpy
 import subprocess
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parent))
@@ -25,6 +27,7 @@ class RefreshFixture:
         self.root = root
         self.profile = root / "image-profile.json"
         self.policy = root / "parent-ui-policy.json"
+        self.child = root / "launcher-state/launcher.json"
         self.receipt = root / "parent-ui-install.json"
         self.managed = root / "managed"
         self.system = root / "system"
@@ -34,6 +37,7 @@ class RefreshFixture:
         self.apps = root / ".local/share/applications"
         self.stock = root / "omarchy/applications"
         replacements = {
+            "/var/lib/omamobile-parental-control/launcher.json": self.child,
             "/etc/omamobile/image-profile.json": self.profile,
             "/etc/omamobile/parent-ui-policy.json": self.policy,
             "/etc/omamobile/parent-ui-install.json": self.receipt,
@@ -96,8 +100,75 @@ class RefreshFixture:
         write_trusted(self.policy, json.dumps(value))
         return value
 
+    def set_child(self, *ids, enabled=True):
+        self.child.parent.mkdir(mode=0o755, exist_ok=True)
+        write_trusted(self.child, json.dumps({"version": 1, "enabled": enabled, "allowed": list(ids)}))
+
 
 class LauncherTests(unittest.TestCase):
+    def test_child_policy_intersects_image_and_keeps_trusted_recovery_app(self):
+        f = self.fixture()
+        f.enroll()
+        f.set_apps("music.desktop")
+        admin = "org.homenet.ParentalControl.desktop"
+        write_trusted(f.system / admin, f.app.format(command="parent"))
+        write_trusted(f.local / admin, f.app.format(command="spoof"))
+        self.assert_refreshes(f)
+        self.assertIn("Exec=parent %U", (f.apps / admin).read_text())
+        for ids, music_visible in [(["music.desktop", "camera.desktop"], True), (["camera.desktop"], False), ([], False)]:
+            f.set_child(*ids)
+            self.assert_refreshes(f)
+            self.assertIn("Hidden=" + str(not music_visible).lower(), (f.apps / "music.desktop").read_text())
+            self.assertIn("Hidden=true", (f.apps / "camera.desktop").read_text())
+            self.assertIn("Exec=parent %U", (f.apps / admin).read_text())
+        for bad in ["{", '{"version":1,"enabled":false,"allowed":"bad"}',
+                    '{"version":1,"enabled":true,"enabled":false,"allowed":[]}',
+                    '{"version":true,"enabled":false,"allowed":[]}',
+                    '{"version":1,"enabled":false,"allowed":["../music.desktop"]}']:
+            write_trusted(f.child, bad)
+            self.assert_refreshes(f)
+            self.assertIn("Hidden=true", (f.apps / "music.desktop").read_text())
+            self.assertIn("Exec=parent %U", (f.apps / admin).read_text())
+        f.set_child(enabled=False)
+        f.child.chmod(0o666)
+        self.assert_refreshes(f)
+        self.assertIn("Hidden=true", (f.apps / "music.desktop").read_text())
+        f.child.chmod(0o644)
+        self.assert_refreshes(f)
+        self.assertIn("Exec=music %U", (f.apps / "music.desktop").read_text())
+        f.set_child()
+        f.child.unlink()
+        self.assert_refreshes(f)
+        self.assertIn("Exec=music %U", (f.apps / "music.desktop").read_text())
+        write_trusted(f.policy, "{")
+        self.assertNotEqual(f.run().returncode, 0)
+        self.assertIn("Exec=parent %U", (f.apps / admin).read_text())
+        (f.system / admin).unlink()
+        self.assertNotEqual(f.run().returncode, 0)
+        self.assertIn("Hidden=true", (f.apps / admin).read_text())
+
+    def test_approval_is_rechecked_before_dispatch_and_uses_only_fixed_system_file(self):
+        f = self.fixture()
+        f.enroll()
+        f.set_apps("music.desktop")
+        f.set_child("music.desktop", "camera.desktop")
+        command = runpy.run_path(str(visibility.RUNTIME))["launch_approved"]
+        env = {"POLICY": f.policy, "INSTALL": f.receipt, "LAUNCHER_POLICY": f.child, "HELPER": f.helper,
+               "SYSTEM": f.system, "LOCAL": f.local, "DEFAULT_ENTRIES": f.managed, "TRUSTED_UID": os.getuid()}
+        with patch.dict(command.__globals__, env), patch("os.execv") as launch:
+            command("music.desktop")
+            launch.assert_called_once_with("/usr/bin/uwsm-app", ["uwsm-app", "--", "/usr/bin/gio", "launch", str(f.system / "music.desktop")])
+            f.set_child("camera.desktop")
+            for name in ("music.desktop", "camera.desktop", "../music.desktop"):
+                with self.assertRaises(ValueError):
+                    command(name)
+            admin = "org.homenet.ParentalControl.desktop"
+            write_trusted(f.system / admin, f.app.format(command="parent"))
+            write_trusted(f.policy, "{")
+            write_trusted(f.child, "{")
+            command(admin)
+            self.assertEqual(launch.call_args.args[1][-1], str(f.system / admin))
+            self.assertEqual(launch.call_count, 2)
     def test_xdg_precedence_and_refresh_use_the_allowed_system_command(self):
         trusted = b"[Desktop Entry]\nType=Application\nName=Music\nExec=music %U\n"
         other = trusted.replace(b"Exec=music", b"Exec=other")
@@ -111,8 +182,30 @@ class LauncherTests(unittest.TestCase):
         self.assertEqual(defaults[visibility.DEFAULTS + "/music.desktop"], changes[local["music.desktop"][0]])
         self.assertNotIn(system["music.desktop"][0], changes)
         self.assertNotIn(templates[0][1], changes)
+        admin = "org.homenet.ParentalControl.desktop"
+        system[admin] = ("usr/share/applications/" + admin, trusted)
+        changes, _ = visibility.entries(["music.desktop"], system, local, user, templates, "home/mobile")
+        self.assertIn(b"Hidden=false", changes["usr/local/share/applications/" + admin])
         with self.assertRaises(ValueError):
             visibility.entries(["missing.desktop"], system, local, user, templates, "home/mobile")
+
+    def test_child_selection_preserves_legacy_defaults_and_personal_desktop_files(self):
+        f = self.fixture()
+        f.enroll()
+        f.set_apps("music.desktop", locked=False)
+        f.apps.mkdir(parents=True)
+        personal = f.apps / "custom.desktop"
+        content = f.app.format(command="personal")
+        personal.write_text(content)
+        f.set_child("music.desktop", "camera.desktop", "custom.desktop")
+        self.assert_refreshes(f)
+        self.assertIn("Exec=music %U", (f.apps / "music.desktop").read_text())
+        self.assertIn("Hidden=true", (f.apps / "camera.desktop").read_text())
+        self.assertEqual(personal.read_text(), content)
+        f.set_child(enabled=False)
+        self.assert_refreshes(f)
+        self.assertEqual((f.apps / "music.desktop").read_bytes(), (f.managed / "music.desktop").read_bytes())
+        self.assertEqual(personal.read_text(), content)
 
     def test_refresh_rejects_modified_original(self):
         for fixture in ("refresh-4.5.0", "refresh-4.5.0-3-aarch64"):
