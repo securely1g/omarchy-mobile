@@ -1,1 +1,2 @@
 ManagedUiPolicy 1.0 ManagedUiPolicy.qml
+singleton LauncherPolicy 1.0 LauncherPolicy.qml

@@ -6,7 +6,9 @@ import subprocess
 import tempfile
 
 RUNTIME = Path(__file__).with_name("refresh.py")
-desktop = run_path(str(RUNTIME))["desktop"]
+runtime = run_path(str(RUNTIME))
+desktop = runtime["desktop"]
+ADMIN = runtime["ADMIN"]
 REFRESH = "usr/bin/omarchy-refresh-applications"
 DEFAULTS = "usr/share/omamobile/managed-launchers/refresh"
 OMARCHY_450_REFRESH_SHA256 = {
@@ -35,6 +37,8 @@ def patched_refresh(original):
 def entries(allowed, system, local, user, templates, user_home):
     """Select launch commands from system packages and mask entries at XDG precedence."""
     allowed = set(allowed)
+    if ADMIN in system:
+        allowed.add(ADMIN)
     if not allowed <= system.keys():
         raise ValueError("An allowed application package is missing")
     changes = {}

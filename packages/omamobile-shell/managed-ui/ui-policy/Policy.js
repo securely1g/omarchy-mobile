@@ -106,8 +106,8 @@ function validDesktopIds(ids) {
 function systemDesktopFile(id, ids) {
   if (!Array.isArray(ids)) return ""
   var key = String(id || "")
-  if (!key.endsWith(".desktop")) key += ".desktop"
-  return ids.indexOf(key) === -1 ? "" : "/usr/share/applications/" + key
+  if (ids.indexOf(key) >= 0) return "/usr/share/applications/" + key
+  return ids.indexOf(key + ".desktop") >= 0 ? "/usr/share/applications/" + key + ".desktop" : ""
 }
 
 function normalizedApplicationId(id) {

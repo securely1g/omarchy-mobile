@@ -1,0 +1,101 @@
+--- a/usr/share/omamobile/shell/plugins/omamobile.home/Home.qml
++++ b/usr/share/omamobile/shell/plugins/omamobile.home/Home.qml
+@@ -129,6 +129,7 @@
+   }
+
+   function entryFor(appId) {
++    if (parentUiPolicy.isAdminId(appId)) return parentUiPolicy.adminEntry
+     var revision = appsRevision // re-evaluated when apps change
+     return DesktopEntries.byId(appId) || DesktopEntries.byId(appId + ".desktop") || null
+   }
+@@ -1054,7 +1055,7 @@
+     if (!parentUiPolicy.allowsApplication(appId)) return false
+     var entry = entryFor(appId)
+     if (!entry || !entry.id) return false
+-    if (parentUiPolicy.applicationAllowlistActive) {
++    if (parentUiPolicy.filterApplications || (parentUiPolicy.adminEntry && parentUiPolicy.isAdminId(appId))) {
+       if (!appLibrary) return false
+       appLibrary.launch(entry.id, appLibrary.entryName(entry))
+       return true
+@@ -1504,7 +1505,7 @@
+
+     readonly property var items: {
+       var all = root.viewLayout.pages[index] ? root.viewLayout.pages[index].items : []
+-      if (!parentUiPolicy.applicationAllowlistActive) return all
++      if (!parentUiPolicy.filterApplications) return all
+       return all.filter(function(item) { return item.kind !== "app" || parentUiPolicy.allowsApplication(item.app) })
+     }
+     readonly property int columns: root.viewLayout.grid.columns
+--- a/usr/share/omamobile/shell/plugins/omamobile.launcher/Launcher.qml
++++ b/usr/share/omamobile/shell/plugins/omamobile.launcher/Launcher.qml
+@@ -33,6 +33,8 @@
+   ParentUi.ManagedUiPolicy {
+     id: parentUiPolicy
+     onSnapshotChanged: if (root.parentUiReady) root.refreshApps()
++    onLauncherAllowedChanged: if (root.parentUiReady) root.refreshApps()
++    onAdminEntryChanged: if (root.parentUiReady) root.refreshApps()
+   }
+   readonly property bool parentManaged: parentUiPolicy.locked
+
+@@ -122,7 +124,7 @@
+     var rows = appLibrary ? appLibrary.sortedEntries(query) : []
+     var entries = []
+     for (var i = 0; i < rows.length; i++)
+-      if (rows[i] && rows[i].entry && (!parentManaged || parentUiPolicy.allowsApplication(rows[i].entry.id)))
++      if (rows[i] && rows[i].entry && parentUiPolicy.allowsApplication(rows[i].entry.id))
+         entries.push(rows[i].entry)
+     // The same list again (each open asks; the icon refresh after a slide
+     // asks again) keeps the model: a new array resets the grid and rebuilds
+@@ -150,8 +152,8 @@
+   // own if it is already open. Omarchy's "Launching…" feedback stays.
+   function launchApp(entry) {
+     if (!entry || !entry.id) return
+-    if (parentManaged && !parentUiPolicy.allowsApplication(entry.id)) return "managed"
+-    if (parentUiPolicy.applicationAllowlistActive) {
++    if (!parentUiPolicy.allowsApplication(entry.id)) return "managed"
++    if (parentUiPolicy.filterApplications || (parentUiPolicy.adminEntry && parentUiPolicy.isAdminId(entry.id))) {
+       if (!appLibrary) return "managed"
+       appLibrary.launch(entry.id, appLibrary.entryName(entry))
+       dismiss()
+--- a/usr/share/omarchy/shell/services/AppLibrary.qml
++++ b/usr/share/omarchy/shell/services/AppLibrary.qml
+@@ -16,6 +16,8 @@
+     id: parentUiPolicy
+     onSnapshotChanged: root.appsChanged()
+     onLockedChanged: root.appsChanged()
++    onLauncherAllowedChanged: root.appsChanged()
++    onAdminEntryChanged: root.appsChanged()
+   }
+
+   property string omarchyPath: Quickshell.env("OMARCHY_PATH")
+@@ -53,12 +55,14 @@
+
+   function isHiddenEntry(entry) {
+     var id = String((entry && entry.id) || "")
++    if (parentUiPolicy.isAdminId(id)) return !parentUiPolicy.adminEntry
+     return !parentUiPolicy.allowsApplication(id)
+       || root.configuredHiddenEntryIds[id] === true || root.desktopHiddenEntryIds[id] === true
+   }
+
+   function sortedEntries(query) {
+-    var values = DesktopEntries.applications.values || []
++    var values = (DesktopEntries.applications.values || []).filter(function(entry) { return !parentUiPolicy.isAdminId(entry.id) })
++    if (parentUiPolicy.adminEntry) values.push(parentUiPolicy.adminEntry)
+     return AppSearch.sortedEntries(values, query, function(entry) { return root.isHiddenEntry(entry) })
+   }
+
+@@ -92,11 +96,12 @@
+     if (!parentUiPolicy.allowsApplication(desktopId)) return
+     var id = String(desktopId || "")
+     if (!id) return
+-    if (parentUiPolicy.applicationAllowlistActive) {
++    if (parentUiPolicy.filterApplications || (parentUiPolicy.adminEntry && parentUiPolicy.isAdminId(id))) {
+       var file = parentUiPolicy.applicationFile(id)
+       if (!file) return
+       root.beginLaunchFeedback(name)
+-      Quickshell.execDetached(["uwsm-app", "--", "gio", "launch", file])
++      Quickshell.execDetached(["/usr/bin/python3", "-I", "/usr/share/omamobile/omarchy/managed-launcher/refresh.py",
++                               "--launch-approved", file.slice(file.lastIndexOf("/") + 1)])
+       return
+     }
+     var entry = DesktopEntries.byId(id)
