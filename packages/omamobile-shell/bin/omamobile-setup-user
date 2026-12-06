@@ -207,49 +207,50 @@ hl.config({ cursor = { invisible = true, hide_on_touch = true } })
 LUA
 fi
 
-# On-screen keyboard: squeekboard shows itself when a text field takes focus
-# (Hyprland relays text-input-v3 to its input-method-v2). Started from
-# Omarchy's user autostart file, once: omamobile-osk runs the keyboard the
-# owner chose, which is squeekboard unless they picked Tactus (Setup >
-# Keyboard, below). The line falls back to squeekboard itself when
-# omamobile-osk is gone (an older omamobile-shell installed over this one),
-# so the session never starts without a keyboard: on a lock that takes a
-# password, that would leave no way to unlock it.
-osk_line="o.launch_on_start(\"sh -c 'command -v omamobile-osk >/dev/null && exec omamobile-osk; exec squeekboard'\")"
+# Use the keyboard's session service so startup waits for Wayland and
+# readiness means the keyboard owns its D-Bus name. Start it directly:
+# routing it through uwsm-app first would put it back in a transient scope.
+# The direct keyboard launch remains available without the service.
+osk_direct="command -v omamobile-osk >/dev/null && exec omamobile-osk; exec squeekboard"
+osk_command="if systemctl --user cat mobi.phosh.OSK.service >/dev/null 2>&1; then exec systemctl --user start --no-block mobi.phosh.OSK.service; fi; $osk_direct"
+osk_line="o.exec_on_start(\"sh -c '$osk_command'\")"
 if omarchy-done ensure omamobile-osk; then
   gsettings set org.gnome.desktop.a11y.applications screen-keyboard-enabled true
   printf '\n-- Omamobile: on-screen keyboard\n%s\n' "$osk_line" >>~/.config/hypr/autostart.lua
 fi
-# Up to 0.2.133 that line started squeekboard itself. The line as this script
-# wrote it is changed, once; one the owner wrote or changed is left alone
-# (and then the keyboard they start is the one they get; a line here says so,
-# once, since a choice in Setup > Keyboard then never takes effect at login). A file that is a
-# link (a dotfile setup) is left as it is, with a line saying what to
-# change: the rewrite would replace the link with a copy. A file that can't
-# be written is reported, the rest of the setup goes on, and the next login
-# tries again.
-if omarchy-done ensure omamobile-osk-chosen; then
+# Migrate the generated launchers once. Leave custom and linked files alone
+# and retry at the next login if a regular file cannot be rewritten.
+if omarchy-done ensure omamobile-osk-service; then
   autostart=~/.config/hypr/autostart.lua
+  legacy_osk_line='o.launch_on_start("squeekboard")'
+  selector_osk_line="o.launch_on_start(\"sh -c '$osk_direct'\")"
   if [[ -L $autostart ]]; then
-    if grep -qx 'o.launch_on_start("squeekboard")' "$autostart" 2>/dev/null; then
-      echo "omamobile-setup-user: $autostart is a link, left as it is; for the keyboard chosen in Setup > Keyboard," \
-        "its line o.launch_on_start(\"squeekboard\") becomes $osk_line" >&2
+    if grep -qxF -e "$legacy_osk_line" -e "$selector_osk_line" "$autostart" 2>/dev/null; then
+      echo "omamobile-setup-user: $autostart is a link, left as it is; to start the keyboard as a service," \
+        "replace the old keyboard startup line with $osk_line" >&2
     fi
-  elif [[ -f $autostart ]] && grep -qx 'o.launch_on_start("squeekboard")' "$autostart"; then
+  elif [[ -f $autostart ]] && grep -qxF -e "$legacy_osk_line" -e "$selector_osk_line" "$autostart"; then
     if ! {
+      has_service_line=false
       while IFS= read -r l || [[ -n $l ]]; do
-        if [[ $l == 'o.launch_on_start("squeekboard")' ]]; then printf '%s\n' "$osk_line"; else printf '%s\n' "$l"; fi
+        case $l in
+          "$legacy_osk_line"|"$selector_osk_line"|"$osk_line")
+            if [[ $has_service_line == false ]]; then
+              printf '%s\n' "$osk_line"
+              has_service_line=true
+            fi
+            ;;
+          *) printf '%s\n' "$l" ;;
+        esac
       done <"$autostart" >"$autostart.new" && mv -f "$autostart.new" "$autostart"
     } 2>/dev/null; then
       rm -f "$autostart.new" 2>/dev/null || true
-      rm -f ~/.local/state/omarchy/done/omamobile-osk-chosen
+      rm -f ~/.local/state/omarchy/done/omamobile-osk-service
       echo "omamobile-setup-user: could not change the keyboard's start line in $autostart; the next login tries again" >&2
     fi
   elif [[ -f $autostart ]] && ! grep -cxF "$osk_line" "$autostart" >/dev/null 2>&1 &&
-    grep -c '^[[:space:]]*o\.launch_on_start.*squeekboard' "$autostart" >/dev/null 2>&1; then
-    # A line the owner wrote or changed (one that logs squeekboard's output, say) starts
-    # squeekboard whatever is chosen: left alone, and said once, as for the link
-    echo "omamobile-setup-user: $autostart starts squeekboard with a line of its own, left as it is; the keyboard" \
+    grep -c '^[[:space:]]*o\.\(launch\|exec\)_on_start.*\(squeekboard\|omamobile-osk\)' "$autostart" >/dev/null 2>&1; then
+    echo "omamobile-setup-user: $autostart starts the keyboard with a line of its own, left as it is; the keyboard" \
       "chosen in Setup > Keyboard starts at login only once that line is $osk_line" >&2
   fi
 fi

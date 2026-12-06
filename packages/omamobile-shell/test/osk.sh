@@ -20,8 +20,9 @@ fake pkill 'name=${!#}; echo "pkill $name" >>"$T/calls"; rm -f "$T/running-$name
 fake hyprctl 'echo "hyprctl $*" >>"$T/calls"'
 fake uwsm-app 'echo "uwsm-app $*" >>"$T/calls"'
 fake setsid 'echo "setsid $*" >>"$T/calls"'
-# systemctl: the keyboard's unit is active while $T/unit-active exists
-fake systemctl 'echo "systemctl $*" >>"$T/calls"; [[ $* != *is-active* || -e $T/unit-active ]]'
+# systemctl: expose the chosen test state without a real graphical session
+fake systemctl 'echo "systemctl $*" >>"$T/calls"
+if [[ $2 == show && -e $T/unit-state ]]; then read -r state <"$T/unit-state"; printf "%s\n" "$state"; fi'
 osk() { env -i HOME="$H" T="$t" PATH="$F" "${EXTRA[@]}" bash bin/omamobile-osk "$@"; }
 EXTRA=(X=1)
 calls() { cat "$t/calls" 2>/dev/null || true; }
@@ -56,13 +57,16 @@ grep -cx 'setsid -f uwsm-app -- omamobile-osk' "$t/calls" >/dev/null || fail "wi
 [[ $(osk which) == squeekboard ]] || fail "back to squeekboard"
 pass "without Hyprland the keyboard is started detached"
 
-# A session that runs the keyboard as squeekboard's user unit
-touch "$t/unit-active" "$t/running-squeekboard"; : >"$t/calls"
-osk use tactus
-grep -cx 'systemctl --user restart mobi.phosh.OSK.service' "$t/calls" >/dev/null || fail "the unit is restarted: $(calls)"
-if grep -c 'pkill\|hyprctl\|setsid' "$t/calls" >/dev/null; then fail "with the unit nothing is stopped or started by hand: $(calls)"; fi
-rm -f "$t/unit-active"
-pass "where the keyboard runs as a unit, the unit is restarted"
+# A change while the unit is starting must also go through the unit.
+touch "$t/running-squeekboard"
+for state in active activating; do
+  printf '%s\n' "$state" >"$t/unit-state"; : >"$t/calls"
+  osk use tactus
+  grep -cx 'systemctl --user restart mobi.phosh.OSK.service' "$t/calls" >/dev/null || fail "the $state unit is restarted: $(calls)"
+  if grep -c 'pkill\|hyprctl\|setsid' "$t/calls" >/dev/null; then fail "with the unit nothing is stopped or started by hand: $(calls)"; fi
+done
+rm -f "$t/unit-state"
+pass "where the keyboard runs or is starting as a unit, the unit is restarted"
 
 # The choice outlives nothing it shouldn't
 rm -f "$F/tactus"

@@ -92,6 +92,16 @@ env -i HOME="$H" PATH="$F:/usr/bin:/bin" HYPRLAND_INSTANCE_SIGNATURE=x python3 -
 [[ $(cat "$t/calls") == $'pkill -x squeekboard\nhyprctl dispatch hl.dsp.exec_cmd("uwsm-app -- squeekboard")' ]] || fail "under Hyprland, squeekboard restarts through its exec"
 rm -f "$F/hyprctl" "$t/calls"
 
+# Restart the same service rather than killing its process and starting a
+# second instance outside the service.
+printf '#!/bin/bash\nif [[ $2 == show ]]; then echo active; else echo "systemctl $*" >>%s/calls; fi\n' "$t" >"$F/systemctl"
+chmod +x "$F/systemctl"
+touch "$t/running"
+sed -i 's/^accent = .*/accent = "#0077aa"/' "$theme/colors.toml"
+run --restart
+[[ $(cat "$t/calls") == 'systemctl --user restart mobi.phosh.OSK.service' ]] || fail "the theme restarts the supervised keyboard once"
+rm -f "$F/systemctl" "$t/running" "$t/calls"
+
 # Fallbacks: only Omarchy's three required colours
 printf 'background = "#ffffff"\nforeground = "#000000"\naccent = "#0055ff"\nmode = "light"\n' >"$theme/colors.toml"
 run

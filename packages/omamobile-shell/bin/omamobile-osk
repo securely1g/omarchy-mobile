@@ -93,10 +93,11 @@ case ${1:-} in
     # Change now. Where the session runs the keyboard as squeekboard's user
     # unit (this package's drop-in makes that unit run omamobile-osk), through
     # the unit.
-    if systemctl --user is-active -q mobi.phosh.OSK.service 2>/dev/null; then
-      systemctl --user restart mobi.phosh.OSK.service
-      exit
-    fi
+    case $(systemctl --user show --property=ActiveState --value mobi.phosh.OSK.service 2>/dev/null) in
+      active|activating|reloading)
+        exec systemctl --user restart mobi.phosh.OSK.service
+        ;;
+    esac
     # Otherwise stop the one that runs and start the other as Omarchy's
     # autostart does (uwsm-app), through Hyprland when it is there: started
     # from a terminal or over SSH, a keyboard did not come up

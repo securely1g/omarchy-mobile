@@ -461,23 +461,25 @@ done
   || fail "the keyboard's theme-set hook is linked"
 pass "the keyboard: every layout, the theme at each login, its import and hook once"
 
-# Which keyboard: the start line runs omamobile-osk (the owner's choice), once, and squeekboard where
-# omamobile-osk is gone (an older omamobile-shell installed over this one)
-osk_line="o.launch_on_start(\"sh -c 'command -v omamobile-osk >/dev/null && exec omamobile-osk; exec squeekboard'\")"
+# Keyboard startup uses the existing service when it is available.
+osk_direct="command -v omamobile-osk >/dev/null && exec omamobile-osk; exec squeekboard"
+osk_line="o.exec_on_start(\"sh -c 'if systemctl --user cat mobi.phosh.OSK.service >/dev/null 2>&1; then exec systemctl --user start --no-block mobi.phosh.OSK.service; fi; $osk_direct'\")"
 [[ $(grep -cxF "$osk_line" "$H/.config/hypr/autostart.lua") == 1 ]] || fail "a new user's session starts the chosen keyboard, once"
 if grep -c 'launch_on_start("squeekboard")' "$H/.config/hypr/autostart.lua" >/dev/null; then fail "a new user's start line names no keyboard"; fi
-# What the line runs, with omamobile-osk there and gone (sh as Hyprland's exec gives it). Only
-# the fakes and sh are on PATH: a machine with this package installed has /usr/bin/omamobile-osk,
-# and with Tactus chosen there it would start the real keyboard and never return.
-lt=$t/osk-line; mkdir -p "$lt/with" "$lt/without"
-for d in with without; do
+# Check the service path and the two direct fallbacks independently.
+lt=$t/osk-line; mkdir -p "$lt/service" "$lt/with" "$lt/without"
+for d in service with without; do
   printf '#!/bin/sh\necho squeekboard\n' >"$lt/$d/squeekboard"; chmod +x "$lt/$d/squeekboard"
   ln -s "$(command -v sh)" "$lt/$d/sh"
 done
+printf '#!/bin/sh\nif [ "$2" = start ]; then echo "$*"; fi\n' >"$lt/service/systemctl"
+chmod +x "$lt/service/systemctl"
 printf '#!/bin/sh\necho omamobile-osk\n' >"$lt/with/omamobile-osk"; chmod +x "$lt/with/omamobile-osk"
-cmd=$(sed -E 's/^o\.launch_on_start\("(.*)"\)$/\1/' <<<"$osk_line")
+cmd=$(sed -E 's/^o\.exec_on_start\("(.*)"\)$/\1/' <<<"$osk_line")
+[[ $(PATH="$lt/service" "$lt/service/sh" -c "$cmd") == '--user start --no-block mobi.phosh.OSK.service' ]] \
+  || fail "the default autostart uses the Wayland session service"
 [[ $(PATH="$lt/with" "$lt/with/sh" -c "$cmd") == omamobile-osk && $(PATH="$lt/without" "$lt/without/sh" -c "$cmd") == squeekboard ]] \
-  || fail "the start line runs omamobile-osk, and squeekboard without it"
+  || fail "the direct keyboard starts if the service is unavailable"
 python3 -I - "$H/.config/omarchy/extensions/omarchy-menu.jsonc" <<'PY' || fail "Setup > Keyboard offers the keyboards"
 import json, re, sys
 text = open(sys.argv[1]).read()
@@ -496,8 +498,9 @@ PY
 # A user from before 0.2.134: the line this script wrote is changed once, a line of their own is not
 ho2=$t/keyboard-old; mkdir -p "$ho2/.config/hypr" "$ho2/.config/omarchy/extensions" "$ho2/.local/state/omarchy/done"
 cp "$H"/.config/hypr/{looknfeel,monitors}.lua "$ho2/.config/hypr/"
-printf -- '-- autostart\n\n-- Omarchy Mobile: on-screen keyboard\no.launch_on_start("squeekboard")\no.launch_on_start("squeekboard --mine")\n' >"$ho2/.config/hypr/autostart.lua"
-touch "$ho2/.local/state/omarchy/done/omamobile-osk"
+printf -- '-- autostart\n\n-- Omarchy Mobile: on-screen keyboard\no.launch_on_start("squeekboard")\n%s\no.launch_on_start("squeekboard --mine")\n' \
+  "o.launch_on_start(\"sh -c '$osk_direct'\")" >"$ho2/.config/hypr/autostart.lua"
+touch "$ho2/.local/state/omarchy/done/"{omamobile-osk,omamobile-osk-chosen}
 RUN_HOME=$ho2 run
 [[ $(grep -cxF "$osk_line" "$ho2/.config/hypr/autostart.lua") == 1 ]] || fail "the old start line now runs the chosen keyboard"
 grep -cx 'o.launch_on_start("squeekboard --mine")' "$ho2/.config/hypr/autostart.lua" >/dev/null || fail "a start line of the user's own is kept"
@@ -537,21 +540,21 @@ touch "$ho5/.local/state/omarchy/done/omamobile-osk"
 before=$(sha256sum <"$ho5/.config/hypr/autostart.lua")
 RUN_HOME=$ho5 run
 [[ $(sha256sum <"$ho5/.config/hypr/autostart.lua") == "$before" ]] || fail "a start line the owner changed is left as it is"
-grep -c 'starts squeekboard with a line of its own, left as it is' "$t/out" >/dev/null || fail "the setup says that the owner's own start line keeps squeekboard"
+grep -c 'starts the keyboard with a line of its own, left as it is' "$t/out" >/dev/null || fail "the setup reports the owner's keyboard start line"
 RUN_HOME=$ho5 run
-if grep -c 'starts squeekboard with a line of its own' "$t/out" >/dev/null; then fail "that is said once, not at every login"; fi
+if grep -c 'starts the keyboard with a line of its own' "$t/out" >/dev/null; then fail "that is said once, not at every login"; fi
 ho6=$t/keyboard-none; mkdir -p "$ho6/.config/hypr" "$ho6/.config/omarchy/extensions" "$ho6/.local/state/omarchy/done"
 cp "$H"/.config/hypr/{looknfeel,monitors}.lua "$ho6/.config/hypr/"
 printf -- '-- autostart\n' >"$ho6/.config/hypr/autostart.lua"
 touch "$ho6/.local/state/omarchy/done/omamobile-osk"
 RUN_HOME=$ho6 run
-if grep -c 'starts squeekboard with a line of its own' "$t/out" >/dev/null; then fail "a file that starts no keyboard gets no line about one"; fi
+if grep -c 'starts the keyboard with a line of its own' "$t/out" >/dev/null; then fail "a file that starts no keyboard gets no line about one"; fi
 ho7=$t/keyboard-commented; mkdir -p "$ho7/.config/hypr" "$ho7/.config/omarchy/extensions" "$ho7/.local/state/omarchy/done"
 cp "$H"/.config/hypr/{looknfeel,monitors}.lua "$ho7/.config/hypr/"
 printf -- '-- autostart\n-- o.launch_on_start([[sh -c '"'"'exec squeekboard >/dev/null'"'"']])\n' >"$ho7/.config/hypr/autostart.lua"
 touch "$ho7/.local/state/omarchy/done/omamobile-osk"
 RUN_HOME=$ho7 run
-if grep -c 'starts squeekboard with a line of its own' "$t/out" >/dev/null; then fail "a commented-out squeekboard line gets no line about it"; fi
+if grep -c 'starts the keyboard with a line of its own' "$t/out" >/dev/null; then fail "a commented-out squeekboard line gets no line about it"; fi
 pass "which keyboard: the session starts the owner's choice, an older start line is changed once (a linked file left as it is, an unwritable one tried again, the owner's own line left and named), Setup > Keyboard"
 
 # A layout of the user's own stays theirs

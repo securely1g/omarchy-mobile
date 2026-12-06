@@ -276,13 +276,22 @@ def restart_squeekboard():
     """A running squeekboard reads gtk.css again only when it starts."""
     if subprocess.run(["pgrep", "-x", "squeekboard"], capture_output=True).returncode != 0:
         return False
+    service = "mobi.phosh.OSK.service"
+    systemctl = shutil.which("systemctl")
+    if systemctl:
+        state = subprocess.run(
+            [systemctl, "--user", "show", "--property=ActiveState", "--value", service],
+            capture_output=True, text=True,
+        )
+        if state.stdout.strip() in {"active", "activating", "reloading"}:
+            return subprocess.run([systemctl, "--user", "restart", service], capture_output=True).returncode == 0
     subprocess.run(["pkill", "-x", "squeekboard"], capture_output=True)
     for _ in range(30):
         if subprocess.run(["pgrep", "-x", "squeekboard"], capture_output=True).returncode != 0:
             break
         subprocess.run(["sleep", "0.1"])
-    # As Omarchy's autostart starts it (o.launch_on_start: uwsm-app --),
-    # and through Hyprland when it runs: started from here (an SSH session,
+    # For a keyboard still running outside its service, start it through
+    # Hyprland when it runs: started from here (an SSH session,
     # setup at login) the keyboard didn't come back up, and only Hyprland's
     # exec did (2026-10-31 on the Pixel 7 Pro).
     cmd = "uwsm-app -- squeekboard" if shutil.which("uwsm-app") else "squeekboard"
