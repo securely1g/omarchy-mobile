@@ -81,6 +81,12 @@
 #                            managed root on slot B (format 1). Requires --serial,
 #                            --rootfs and --images.
 #                            See docs/PREPARED-IMAGE.md for the private receipt.
+#     --initial-user-pin-fd FD
+#                            ordinary direct install or dry run: read the initial
+#                            daily user's 6-12 ASCII digit PIN from inherited FD
+#                            3 or greater (one record, optional final LF, then EOF).
+#                            All other owner questions and confirmation remain.
+#                            --verify-only leaves the input unread.
 #     --work DIR             where the local image copy goes (default
 #                            ~/.cache/omamobile-install; needs room for the
 #                            image's used blocks twice, the copy and its
@@ -144,7 +150,7 @@ FASTBOOT=${FASTBOOT:-fastboot}
 # original package key until it is retired. A subkey's signature reports its
 # primary's fingerprint, which is what is matched.
 SIGNING_KEYS='20567593566EEEE2DD8864608632C8075EB94673|6C84FE3D240709E70E27CC94B301F5EA62B249FE'
-here=$(cd -- "$(dirname -- "$(readlink -f "${BASH_SOURCE[0]}")")" && pwd)
+installer_directory() { (cd -- "$(dirname -- "$(readlink -f "${BASH_SOURCE[0]}")")" && pwd); }
 
 say() { printf '\e[1m==> %s\e[0m\n' "$*"; }
 note() { printf '    %s\n' "$*"; }
@@ -158,7 +164,11 @@ for a in "$@"; do
   [[ $a == --guided ]] || continue
   [[ -z ${OMAMOBILE_INSTALL_GUIDED:-} ]] || die "--guided is not for the guided installer's own runs"
   rest=()
-  for b in "$@"; do [[ $b == --guided ]] || rest+=("$b"); done
+  for b in "$@"; do
+    [[ $b != --initial-user-pin-fd ]] || die "--initial-user-pin-fd requires a direct ordinary install"
+    [[ $b == --guided ]] || rest+=("$b")
+  done
+  here=$(installer_directory)
   guided_tool=$here/install-guided
   [[ -f $guided_tool ]] || guided_tool=$here/tools/install-guided
   [[ -f $guided_tool ]] || die "this download has no guided installer (tools/install-guided): download it again and unpack it into a new folder"
@@ -166,13 +176,19 @@ for a in "$@"; do
 done
 
 dry=0 device="" images="" rootfs="" work="" slots_match="" unsigned=0 reinstall=0 verify_only=0 want_serial="" measure_ok=0
-prepared_receipt="" prepared_stage=""
+prepared_receipt="" prepared_stage="" initial_pin_fd="" initial_pin_hash=""
 guided=${OMAMOBILE_INSTALL_GUIDED:-}
 while (($#)); do
   case $1 in
     --dry-run) dry=1 ;;
     --device) device=${2:?}; shift ;;
     --prepared-image) prepared_receipt=${2:?}; shift ;;
+    --initial-user-pin-fd)
+      [[ -z $initial_pin_fd && ${2:-} =~ ^0*([3-9]|[1-9][0-9]{1,9})$ ]] ||
+        die "--initial-user-pin-fd requires a single decimal file descriptor of 3 or greater"
+      initial_pin_fd=${BASH_REMATCH[1]}
+      ((initial_pin_fd <= 2147483647)) || die "initial PIN file descriptor is out of range"
+      shift ;;
     --images) images=${2:?}; shift ;;
     --rootfs) rootfs=${2:?}; shift ;;
     --work) work=${2:?}; shift ;;
@@ -188,6 +204,38 @@ while (($#)); do
   esac
   shift
 done
+
+# Consume only the private descriptor. Standard input remains the owner's
+# conversation, and external verification/fastboot tools never inherit the PIN.
+if [[ -n $initial_pin_fd ]]; then
+  [[ -z $guided && -z $prepared_receipt ]] || die "--initial-user-pin-fd requires a direct ordinary install"
+  if ((!verify_only)); then
+    initial_pin_hash=$(python3 -I -c '
+import os
+import re
+import subprocess
+import sys
+
+# Read a bounded record through EOF. A full 14 bytes already exceeds the
+# longest valid input (12 digits plus LF), including a second record.
+record = bytearray()
+while len(record) < 14:
+    chunk = os.read(0, 14 - len(record))
+    if not chunk:
+        break
+    record.extend(chunk)
+if not re.fullmatch(rb"[0-9]{6,12}\n?", record):
+    sys.exit("Invalid initial user PIN record.")
+result = subprocess.run(["openssl", "passwd", "-6", "-stdin"],
+                        input=bytes(record).rstrip(b"\n") + b"\n",
+                        stdout=subprocess.PIPE, check=True)
+sys.stdout.buffer.write(result.stdout)
+' <&"$initial_pin_fd") || die "could not read or hash the initial user PIN"
+    [[ $initial_pin_hash == '$6$'* ]] || die "openssl passwd -6 failed"
+  fi
+  exec {initial_pin_fd}<&-
+fi
+here=$(installer_directory)
 
 if [[ -n $prepared_receipt ]]; then
   [[ -n $want_serial && -n $rootfs && -n $images ]] || die "--prepared-image requires --serial, --rootfs and --images"
@@ -1156,18 +1204,24 @@ while true; do
   elif [[ $username =~ $RESERVED ]]; then echo "  '$username' is reserved; pick your own name" >&2
   else break; fi
 done
-while true; do
-  password=$(ask_secret "Password or PIN (unlocks the phone, and for sudo)")
-  again=$(ask_secret "Again")
-  if [[ -z $password ]]; then echo "  it can't be empty" >&2
-  elif [[ $password != "$again" ]]; then echo "  they don't match" >&2
-  elif [[ $password == *$'\n'* ]]; then echo "  no line breaks" >&2
-  else break; fi
-done
-credential=password
-[[ $password =~ ^[0-9]+$ ]] && credential=pin
-password_hash=$(printf '%s\n' "$password" | openssl passwd -6 -stdin)
-unset password again
+if [[ -n $initial_pin_hash ]]; then
+  credential=pin
+  password_hash=$initial_pin_hash
+  unset initial_pin_hash
+else
+  while true; do
+    password=$(ask_secret "Password or PIN (unlocks the phone, and for sudo)")
+    again=$(ask_secret "Again")
+    if [[ -z $password ]]; then echo "  it can't be empty" >&2
+    elif [[ $password != "$again" ]]; then echo "  they don't match" >&2
+    elif [[ $password == *$'\n'* ]]; then echo "  no line breaks" >&2
+    else break; fi
+  done
+  credential=password
+  [[ $password =~ ^[0-9]+$ ]] && credential=pin
+  password_hash=$(printf '%s\n' "$password" | openssl passwd -6 -stdin)
+  unset password again
+fi
 [[ $password_hash == '$6$'* ]] || die "openssl passwd -6 failed"
 while true; do
   hostname=$(ask "Host name" "$username-phone")
