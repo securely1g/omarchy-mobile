@@ -160,7 +160,7 @@ class LauncherTests(unittest.TestCase):
         with patch.dict(command.__globals__, env), patch("os.execv") as launch:
             command("music.desktop")
             launch.assert_called_once_with("/usr/bin/uwsm-app", ["uwsm-app", "--", "/usr/bin/gio", "launch", str(f.system / "music.desktop")])
-            meter.write_text("import sys\nraise SystemExit(sys.argv[1:] == ['can-launch', 'music.desktop'])\n")
+            meter.write_text("def can_launch(name):\n    return name != 'music.desktop'\n")
             with self.assertRaisesRegex(ValueError, "allowance"):
                 command("music.desktop")
             self.assertEqual(launch.call_count, 1)

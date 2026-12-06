@@ -7,8 +7,8 @@ import json
 import os
 from pathlib import Path
 import re
+import runpy
 import stat
-import subprocess
 import sys
 import tempfile
 
@@ -146,11 +146,10 @@ def launch_approved(name):
                 raise ValueError("Application unavailable")
         if APP_TIME_METER.is_file():
             try:
-                verdict = subprocess.run(["/usr/bin/python3", "-I", str(APP_TIME_METER), "can-launch", name],
-                                         timeout=3)
-            except (OSError, subprocess.TimeoutExpired) as error:
+                allowed = runpy.run_path(str(APP_TIME_METER))["can_launch"](name)
+            except (ImportError, KeyError, OSError, RuntimeError, ValueError) as error:
                 raise ValueError("Daily app limit unavailable") from error
-            if verdict.returncode:
+            if not allowed:
                 raise ValueError("Daily app allowance unavailable")
     os.execv("/usr/bin/uwsm-app", ["uwsm-app", "--", "/usr/bin/gio", "launch", str(SYSTEM / name)])
 

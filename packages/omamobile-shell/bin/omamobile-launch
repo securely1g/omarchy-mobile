@@ -37,6 +37,7 @@ directly.
 import json
 import os
 import re
+import runpy
 import shlex
 import subprocess
 import sys
@@ -349,12 +350,11 @@ def cmd_app(args):
     app_id = app_id_arg(args[0])
     if os.path.isfile(APP_TIME_METER):
         try:
-            verdict = subprocess.run(["/usr/bin/python3", "-I", APP_TIME_METER, "can-launch", app_id + ".desktop"],
-                                     timeout=3)
-        except (OSError, subprocess.TimeoutExpired) as error:
+            allowed = runpy.run_path(APP_TIME_METER)["can_launch"](app_id + ".desktop")
+        except (ImportError, KeyError, OSError, RuntimeError, ValueError) as error:
             warn("daily app limit unavailable: %s" % error)
             return 1
-        if verdict.returncode:
+        if not allowed:
             warn("daily app allowance unavailable")
             return 1
     if not new:

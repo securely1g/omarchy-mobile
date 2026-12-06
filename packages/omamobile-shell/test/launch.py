@@ -463,7 +463,7 @@ def own_screen_for_a_window_already_alone_only_focuses_it():
 @test
 def exhausted_app_cannot_focus_an_existing_window_or_start_a_new_one():
     with tempfile.NamedTemporaryFile("w", suffix=".py") as fake:
-        fake.write("import sys\nraise SystemExit(sys.argv[1:] == ['can-launch', 'video.desktop'])\n")
+        fake.write("def can_launch(name):\n    return name != 'video.desktop'\n")
         fake.flush()
         with (patch.object(mod, "APP_TIME_METER", fake.name),
               patch.object(mod, "window_for_app", return_value=({"address": "0xab"}, {})) as lookup,
