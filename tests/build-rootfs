@@ -4,7 +4,7 @@
 # concurrent builds and failed-build cleanup, without an ARM image build.
 set -euo pipefail
 cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.."
-for tool in zstd flock; do command -v "$tool" >/dev/null || { echo "skip: no $tool"; exit 0; }; done
+for tool in zstd flock ssh-keygen; do command -v "$tool" >/dev/null || { echo "skip: no $tool"; exit 0; }; done
 fail() { echo "not ok - $*" >&2; exit 1; }
 t=$(mktemp -d)
 pid=""
@@ -13,7 +13,7 @@ trap cleanup EXIT
 R=$t/repo
 mkdir -p "$R/tools/lib" "$R/tests" "$R/out/repo/aarch64" "$t/bin" "$t/kernel/include/config"
 cp tools/build-rootfs tools/make-bundle tools/install-phone tools/bundle-manifest "$R/tools/"
-cp tools/lib/bundle-tar.sh "$R/tools/lib/"
+cp tools/lib/bundle-tar.sh tools/lib/parent_ssh_preset.py "$R/tools/lib/"
 touch "$R/out/repo/aarch64/omamobile.db" "$t/kernel/modules-fixture.tar.zst" "$t/alarm.tar"
 echo fixture > "$t/kernel/include/config/kernel.release"
 for device in first second; do
@@ -34,14 +34,16 @@ cat > "$t/bin/docker" <<'EOF'
 #!/bin/bash
 set -euo pipefail
 [[ $1 == run ]] || exit 0
-work="" device="" channel="" kernel_package="" install_link=""
+work="" device="" channel="" kernel_package="" install_link="" preset="" preset_enabled=""
 while (($#)); do
   case $1 in
-    -v) [[ $2 != *:/out ]] || work=${2%:/out}; shift ;;
+    -v) [[ $2 != *:/out ]] || work=${2%:/out}
+        [[ $2 != *:/parent-ssh-preset:ro ]] || preset=${2%:/parent-ssh-preset:ro}; shift ;;
     -e) [[ $2 != DEVICE=* ]] || device=${2#DEVICE=}
         [[ $2 != CHANNEL=* ]] || channel=${2#CHANNEL=}
         [[ $2 != KERNEL_PACKAGE=* ]] || kernel_package=${2#KERNEL_PACKAGE=}
-        [[ $2 != INSTALL_LINK=* ]] || install_link=${2#INSTALL_LINK=}; shift ;;
+        [[ $2 != INSTALL_LINK=* ]] || install_link=${2#INSTALL_LINK=}
+        [[ $2 != PARENT_SSH_PRESET=* ]] || preset_enabled=${2#PARENT_SSH_PRESET=}; shift ;;
   esac
   shift
 done
@@ -56,6 +58,10 @@ if [[ ${BLOCK_BUILD:-0} == 1 ]]; then
 fi
 [[ ${FAIL_BUILD:-0} != 1 ]] || exit 1
 printf '%s\n' "$device" > "$work/rootfs.img"
+if [[ -n $preset || -n $preset_enabled ]]; then
+  [[ -f $preset && $preset_enabled == 1 ]]
+  cat "$preset" >> "$work/rootfs.img"
+fi
 printf '%s\n' "$kernel_package" > "$T/kernel-package.$device"
 printf '%s\n' "$install_link" > "$T/install-link.$device"
 printf 'device: %s\nomamobile channel: %s\n' "$device" "$channel" > "$work/MANIFEST"
@@ -65,7 +71,11 @@ cat > "$R/tests/rootfs-smoke" <<'EOF'
 set -euo pipefail
 [[ ${FAIL_SMOKE:-0} != 1 ]] || exit 1
 [[ $1 == */rootfs.img && -s $1 ]]
-[[ $(cat "$1") == first || $(cat "$1") == second ]]
+if [[ -n ${3:-} ]]; then
+  tail -n +2 "$1" | cmp -s - "$3"
+else
+  [[ $(cat "$1") == first || $(cat "$1") == second ]]
+fi
 [[ $2 == "${1%/*}"/omamobile-rootfs-*-aarch64.MANIFEST && -s $2 ]]
 EOF
 real_sha256sum=$(command -v sha256sum)
@@ -114,6 +124,25 @@ touch "$R/keys/first/public.asc" "$R/out/first/repo/aarch64/omamobile.db"
 build first --local first > "$t/local.log" 2>&1 || { cat "$t/local.log"; fail "local build"; }
 [[ $(zstd -qdc "$R/out/first/omamobile-rootfs-first-fixture-aarch64.img.zst") == first ]] || fail "local image remains under out/first"
 echo 'ok - --local keeps its device repository and output directory'
+
+ssh-keygen -q -t ed25519 -f "$t/preset-key" -N ''
+build first --parent-ssh-preset "$t/preset-key.pub" > "$t/preset.log" 2>&1 ||
+  { cat "$t/preset.log"; fail "the public key is staged and checked"; }
+image=$R/out/omamobile-rootfs-first-fixture-aarch64.img.zst
+zstd -qdc "$image" | tail -n +2 | cmp -s - "$t/preset-key.pub" || fail "the preset bytes are unchanged"
+preset_checksum=$(sha256sum "$image")
+cat "$t/preset-key.pub" "$t/preset-key.pub" > "$t/two-keys.pub"
+sed 's/^/restrict /' "$t/preset-key.pub" > "$t/options.pub"
+for invalid in preset-key two-keys.pub options.pub; do
+  if build first --parent-ssh-preset "$t/$invalid" > "$t/invalid-preset.log" 2>&1; then
+    fail "reject invalid preset $invalid"
+  fi
+  [[ $(sha256sum "$image") == "$preset_checksum" ]] || fail "invalid preset leaves the previous image in place"
+done
+build first --parent-ssh-preset '' > "$t/blank-preset.log" 2>&1 ||
+  { cat "$t/blank-preset.log"; fail "an empty preset option keeps the ordinary root"; }
+[[ $(zstd -qdc "$image") == first ]] || fail "the ordinary build gains no preset"
+echo 'ok - optional parent public key is staged read-only, verified, and absent by default'
 
 # The [omamobile] channel the image follows: stable by default, local for a
 # contributor's --local image, development when asked, nothing else.

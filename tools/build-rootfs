@@ -44,7 +44,7 @@
 #
 #   tools/build-rootfs [--version V] [--allow-missing "PKG..."] [--keep-raw]
 #                      [--local NAME] [--channel stable|development|local]
-#                      [--install-link]
+#                      [--install-link] [--parent-ssh-preset FILE]
 #     DEVICE       device/<codename>/device.conf (default cheetah)
 #     KERNEL_OUT   kernel build with modules-<release>.tar.zst
 #                  (default $KERNEL_BASE/out-int: bin/omamobile modules)
@@ -75,6 +75,11 @@
 #                       R7 to R10, before any release carries the marker). The
 #                       MANIFEST says "install link: protocol N (marker ...)",
 #                       and tools/make-bundle puts install_link in manifest.json
+#     --parent-ssh-preset FILE
+#                       add one OpenSSH public key as the local Parental Control
+#                       form preset at /etc/omamobile/parent-ssh.pub. This file
+#                       grants no SSH access. Omit the option or use an empty
+#                       value to build without a preset.
 set -euo pipefail
 # debugfs and friends live in /sbin on Debian-like hosts
 export PATH=$PATH:/usr/sbin:/sbin
@@ -92,7 +97,7 @@ if [[ -z ${KERNEL_BASE:-} ]]; then
 fi
 KERNEL_OUT=${KERNEL_OUT:-$KERNEL_BASE/out-int}
 VERSION=$(date +%Y.%m.%d)
-ALLOW_MISSING="" KEEP_RAW=0 LOCAL="" CHANNEL="" INSTALL_LINK=0
+ALLOW_MISSING="" KEEP_RAW=0 LOCAL="" CHANNEL="" INSTALL_LINK=0 PARENT_SSH_PRESET=""
 while (($#)); do
   case $1 in
     --version) VERSION=${2:?}; shift ;;
@@ -101,6 +106,7 @@ while (($#)); do
     --local) LOCAL=${2:?}; shift ;;
     --channel) CHANNEL=${2:?}; shift ;;
     --install-link) INSTALL_LINK=1 ;;
+    --parent-ssh-preset) PARENT_SSH_PRESET=${2?--parent-ssh-preset needs a path or empty value}; shift ;;
     -h|--help) source tools/lib/usage.sh; usage_from_header "$0"; exit 0 ;;
     *) alarm_die "unknown argument $1" ;;
   esac
@@ -166,6 +172,13 @@ cleanup() {
 }
 trap cleanup EXIT
 
+preset_mount=() preset_smoke=()
+if [[ -n $PARENT_SSH_PRESET ]]; then
+  python3 -I tools/lib/parent_ssh_preset.py "$PARENT_SSH_PRESET" "$work/parent-ssh.pub"
+  preset_mount=(-v "$work/parent-ssh.pub:/parent-ssh-preset:ro" -e PARENT_SSH_PRESET=1)
+  preset_smoke=("$work/parent-ssh.pub")
+fi
+
 alarm_fetch
 image=$(alarm_build_image "$ROOT")
 volume=omamobile-rootfs-target-$$
@@ -183,7 +196,7 @@ docker run --rm --privileged --platform linux/arm64 \
   -e KERNEL_RELEASE="$release" -e MODULES_SHA256="$(sha256sum < "$modules" | cut -d' ' -f1)" \
   -e GIT_COMMIT="$commit" -e ALARM_SHA256="$(sha256sum < "$ALARM_TARBALL" | cut -d' ' -f1)" \
   -e OMARCHY_CHANNEL="$OMARCHY_CHANNEL" -e CHANNEL="$CHANNEL" -e ALLOW_MISSING="$ALLOW_MISSING" \
-  -e INSTALL_LINK="$INSTALL_LINK" \
+  -e INSTALL_LINK="$INSTALL_LINK" "${preset_mount[@]}" \
   "$image" bash /src/rootfs/build-inside
 
 alarm_say "Compressing"
@@ -197,7 +210,7 @@ alarm_say "Checking the image"
 # to hold those bytes: a stream compare, with no second copy on disk
 zstd -q -dc "$work/$name.img.zst" | cmp -s - "$work/rootfs.img" ||
   alarm_die "$name.img.zst doesn't unpack to the image that was built"
-tests/rootfs-smoke "$work/rootfs.img" "$work/$name.MANIFEST"
+tests/rootfs-smoke "$work/rootfs.img" "$work/$name.MANIFEST" "${preset_smoke[@]}"
 # Publish only a complete, checked build. A failed rebuild leaves the old one.
 mv "$work/$name.img.zst" "$work/$name.MANIFEST" "$out/"
 mv "$work/$name.img.zst.sha256" "$out/"
