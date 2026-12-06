@@ -105,10 +105,11 @@ class RefreshFixture:
         write_trusted(self.child, json.dumps({"version": 1, "enabled": enabled, "allowed": list(ids)}))
 
 
-class ApprovedContactsTests(unittest.TestCase):
+class ApprovedLaunchTests(unittest.TestCase):
     contacts = "org.omamobile.Contacts.desktop"
     phone = "org.omamobile.Phone.desktop"
-    window = {"class": "org.omamobile.Phone", "mapped": True, "address": "0x124a"}
+    launcher = "/usr/bin/omamobile-launch"
+    hyprctl = "/usr/bin/hyprctl"
 
     def setUp(self):
         root = Path(self.enterContext(tempfile.TemporaryDirectory()))
@@ -124,56 +125,83 @@ class ApprovedContactsTests(unittest.TestCase):
             "POLICY": f.policy, "INSTALL": f.receipt, "LAUNCHER_POLICY": f.child, "HELPER": f.helper,
             "SYSTEM": f.system, "LOCAL": f.local, "DEFAULT_ENTRIES": f.managed, "TRUSTED_UID": os.getuid(),
         }))
-        self.hypr = self.enterContext(patch("subprocess.run", autospec=True))
-        self.start = self.enterContext(patch("os.execv", autospec=True))
+        self.enterContext(patch.dict(os.environ, {
+            "XDG_DATA_HOME": "/personal", "XDG_DATA_DIRS": "/local", "OMAMOBILE_HYPRCTL": "/untrusted",
+        }))
+        self.invoke = self.enterContext(patch("subprocess.run", autospec=True))
+        self.direct = self.enterContext(patch("os.execv", autospec=True))
+        self.placed = self.enterContext(patch("os.execve", autospec=True))
 
-    def assert_starts(self, name):
-        self.start.assert_called_once_with("/usr/bin/uwsm-app",
-                                          ["uwsm-app", "--", "/usr/bin/gio", "launch", str(self.fixture.system / name)])
+    @staticmethod
+    def result(code, stdout=b"", stderr=b""):
+        return subprocess.CompletedProcess([], code, stdout=stdout, stderr=stderr)
 
-    def test_focus_unique_phone_then_deliver_contacts(self):
-        windows = [self.window, dict(self.window, mapped=False), dict(self.window, **{"class": "Other"})]
-        self.hypr.return_value.stdout = json.dumps(windows)
-        # Both compositor calls must have happened before exec replaces the process.
-        self.start.side_effect = lambda *_: self.assertEqual(self.hypr.call_count, 2)
+    def command(self, name):
+        return ["/usr/bin/uwsm-app", "--", "/usr/bin/gio", "launch", str(self.fixture.system / name)]
+
+    def assert_direct(self, name):
+        argv = self.command(name)
+        self.direct.assert_called_once_with(argv[0], ["uwsm-app", *argv[1:]])
+        self.placed.assert_not_called()
+
+    def test_repeated_taps_focus_the_mapped_app_without_another_launch(self):
+        for _ in range(2):
+            self.invoke.side_effect = [self.result(0, b"0x124a org.omamobile.Phone\n"), self.result(0, b"ok\n")]
+            self.approved(self.phone)
+        self.assertEqual(self.invoke.call_count, 4)
+        for match, focus in zip(self.invoke.call_args_list[::2], self.invoke.call_args_list[1::2], strict=True):
+            self.assertEqual(match.args[0], [self.launcher, "match", "org.omamobile.Phone"])
+            env = match.kwargs["env"]
+            self.assertEqual((env["XDG_DATA_HOME"], env["XDG_DATA_DIRS"], env["OMAMOBILE_HYPRCTL"]),
+                             ("/usr/share", "/usr/share", self.hyprctl))
+            self.assertEqual(focus.args[0], [self.hyprctl, "dispatch", 'hl.dsp.focus({ window = "address:0x124a" })'])
+        self.direct.assert_not_called()
+        self.placed.assert_not_called()
+
+    def test_cold_launch_uses_native_placement_with_the_trusted_file_and_session_environment(self):
+        self.invoke.return_value = self.result(1)
         self.approved(self.contacts)
-        self.assertEqual([call.args[0] for call in self.hypr.call_args_list], [
-            ["/usr/bin/hyprctl", "-j", "clients"],
-            ["/usr/bin/hyprctl", "dispatch", 'hl.dsp.focus({ window = "address:0x124a" })'],
-        ])
-        self.assert_starts(self.contacts)
+        self.assertEqual(self.placed.call_args.args[:2],
+                         (self.launcher, [self.launcher, "cmd", "--", *self.command(self.contacts)]))
+        env = self.placed.call_args.args[2]
+        self.assertEqual((env["XDG_DATA_HOME"], env["XDG_DATA_DIRS"], env["OMAMOBILE_HYPRCTL"]),
+                         ("/personal", "/local", self.hyprctl))
+        self.invoke.assert_called_once()
+        self.direct.assert_not_called()
 
-    def test_contacts_cold_ambiguous_or_invalid_windows_still_launch(self):
-        for clients in ([], [dict(self.window, mapped=False)], [self.window, dict(self.window, address="0xab")],
-                        [dict(self.window, address='0x1"')], [dict(self.window, address="0x0")],
-                        {"unknown": self.window}, [self.window, None]):
-            with self.subTest(clients=clients):
-                self.hypr.reset_mock()
-                self.start.reset_mock()
-                self.hypr.return_value.stdout = json.dumps(clients)
-                self.approved(self.contacts)
-                self.hypr.assert_called_once()
-                self.assert_starts(self.contacts)
+    def test_contacts_focuses_the_shared_window_then_delivers_the_tab_request(self):
+        self.invoke.side_effect = [self.result(0, b"0xab org.omamobile.Phone\n"), self.result(0, b"ok\n")]
+        self.direct.side_effect = lambda *_: self.assertEqual(self.invoke.call_count, 2)
+        self.approved(self.contacts)
+        self.assertEqual(self.invoke.call_args_list[0].args[0], [self.launcher, "match", "org.omamobile.Contacts"])
+        self.assert_direct(self.contacts)
 
-    def test_contacts_tolerates_unavailable_compositor_or_failed_focus(self):
-        query = subprocess.CompletedProcess([], 0, stdout=json.dumps([self.window]))
-        for effects in ([FileNotFoundError()], [subprocess.CompletedProcess([], 0, stdout=b"{")],
-                        [subprocess.TimeoutExpired("hyprctl", 2)], [query, subprocess.TimeoutExpired("hyprctl", 2)]):
+    def test_bad_match_and_unavailable_or_failed_focus_use_trusted_direct_launch(self):
+        found = self.result(0, b"0xab org.omamobile.Phone\n")
+        for effects in ([FileNotFoundError()], [subprocess.TimeoutExpired("match", 3)],
+                        [self.result(1, stderr=b"matcher failed")], [self.result(0, b"0x0 Phone\n")],
+                        [self.result(0, b'0xab" Phone\n')], [self.result(0, b"0xab Phone\n0xcd Phone\n")],
+                        [found, subprocess.TimeoutExpired("hyprctl", 2)], [found, self.result(1)],
+                        [found, self.result(0, b"error: client disappeared")]):
             with self.subTest(effects=effects):
-                self.start.reset_mock()
-                self.hypr.side_effect = effects
-                self.approved(self.contacts)
-                self.assert_starts(self.contacts)
+                self.invoke.reset_mock()
+                self.direct.reset_mock()
+                self.invoke.side_effect = effects
+                self.approved(self.phone)
+                self.assertEqual(self.invoke.call_count, len(effects))
+                self.assert_direct(self.phone)
 
-    def test_denied_contacts_never_focus_or_start_and_phone_launch_is_unchanged(self):
+    def test_denied_or_untrusted_contacts_does_not_match_focus_or_start(self):
         self.fixture.set_child(self.phone)
         with self.assertRaises(ValueError):
             self.approved(self.contacts)
-        self.hypr.assert_not_called()
-        self.start.assert_not_called()
-        self.approved(self.phone)
-        self.hypr.assert_not_called()
-        self.assert_starts(self.phone)
+        self.fixture.set_child(self.contacts)
+        (self.fixture.system / self.contacts).chmod(0o666)
+        with self.assertRaises(ValueError):
+            self.approved(self.contacts)
+        self.invoke.assert_not_called()
+        self.placed.assert_not_called()
+        self.direct.assert_not_called()
 
 
 class LauncherTests(unittest.TestCase):
@@ -226,7 +254,7 @@ class LauncherTests(unittest.TestCase):
         command = runpy.run_path(str(visibility.RUNTIME))["launch_approved"]
         env = {"POLICY": f.policy, "INSTALL": f.receipt, "LAUNCHER_POLICY": f.child, "HELPER": f.helper,
                "SYSTEM": f.system, "LOCAL": f.local, "DEFAULT_ENTRIES": f.managed, "TRUSTED_UID": os.getuid()}
-        with patch.dict(command.__globals__, env), patch("os.execv") as launch:
+        with patch.dict(command.__globals__, env), patch("subprocess.run", side_effect=FileNotFoundError), patch("os.execv") as launch:
             command("music.desktop")
             launch.assert_called_once_with("/usr/bin/uwsm-app", ["uwsm-app", "--", "/usr/bin/gio", "launch", str(f.system / "music.desktop")])
             f.set_child("camera.desktop")

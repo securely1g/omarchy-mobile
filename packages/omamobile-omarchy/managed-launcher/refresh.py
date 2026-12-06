@@ -125,26 +125,28 @@ def visible_default(data):
                    for key in ("Hidden", "NoDisplay"))
 
 
-def focus_phone_for_contacts():
-    """Bring the shared Phone window forward before delivering --contacts to it."""
-    hyprctl = "/usr/bin/hyprctl"
+def reuse_or_start_on_phone(name, command):
+    """Use the stock window matcher and placement with a trusted system desktop entry."""
+    launcher = "/usr/bin/omamobile-launch"
+    session = dict(os.environ, OMAMOBILE_HYPRCTL="/usr/bin/hyprctl")
+    lookup = dict(session, XDG_DATA_HOME="/usr/share", XDG_DATA_DIRS="/usr/share")
     try:
-        result = subprocess.run([hyprctl, "-j", "clients"], capture_output=True, timeout=2, check=True)
-        clients = json.loads(result.stdout)
-        if not isinstance(clients, list) or not all(isinstance(client, dict) for client in clients):
-            return
-        phones = [client for client in clients if client.get("class") == "org.omamobile.Phone"
-                  and client.get("mapped") is True]
-        if len(phones) != 1:
-            return
-        address = phones[0].get("address")
-        if not isinstance(address, str) or not re.fullmatch(r"0x[0-9a-fA-F]{1,16}", address) or int(address, 16) == 0:
-            return
-        subprocess.run([hyprctl, "dispatch", f'hl.dsp.focus({{ window = "address:{address}" }})'],
-                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=2, check=False)
-    except (OSError, ValueError, RecursionError, subprocess.SubprocessError):
-        # A missing compositor or a window that disappeared must not swallow the tab request.
-        return
+        match = subprocess.run([launcher, "match", name.removesuffix(".desktop")], env=lookup,
+                               capture_output=True, timeout=3)
+        if match.returncode == 1 and not match.stdout and not match.stderr:
+            # A cold start gets the same empty workspace as an ordinary drawer launch.
+            os.execve(launcher, [launcher, "cmd", "--", *command], session)
+            return True
+        address = re.fullmatch(rb"(0x[0-9a-fA-F]{1,16}) [^\r\n]*\n?", match.stdout)
+        if match.returncode != 0 or not address or int(address[1], 16) == 0:
+            return False
+        target = address[1].decode("ascii")
+        focus = subprocess.run(["/usr/bin/hyprctl", "dispatch", f'hl.dsp.focus({{ window = "address:{target}" }})'],
+                               capture_output=True, timeout=2)
+        # Contacts uses Phone's window but must still send its --contacts command line.
+        return focus.returncode == 0 and focus.stdout.strip() == b"ok" and name != "org.omamobile.Contacts.desktop"
+    except (OSError, subprocess.SubprocessError):
+        return False
 
 
 def launch_approved(name):
@@ -165,9 +167,9 @@ def launch_approved(name):
                 source = LOCAL / name
             if not visible_default(trusted_bytes(source)):
                 raise ValueError("Application unavailable")
-    if name == "org.omamobile.Contacts.desktop":
-        focus_phone_for_contacts()
-    os.execv("/usr/bin/uwsm-app", ["uwsm-app", "--", "/usr/bin/gio", "launch", str(SYSTEM / name)])
+    command = ["/usr/bin/uwsm-app", "--", "/usr/bin/gio", "launch", str(SYSTEM / name)]
+    if not reuse_or_start_on_phone(name, command):
+        os.execv(command[0], ["uwsm-app", *command[1:]])
 
 
 def desktop_files(directory):
