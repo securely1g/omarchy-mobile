@@ -105,6 +105,77 @@ class RefreshFixture:
         write_trusted(self.child, json.dumps({"version": 1, "enabled": enabled, "allowed": list(ids)}))
 
 
+class ApprovedContactsTests(unittest.TestCase):
+    contacts = "org.omamobile.Contacts.desktop"
+    phone = "org.omamobile.Phone.desktop"
+    window = {"class": "org.omamobile.Phone", "mapped": True, "address": "0x124a"}
+
+    def setUp(self):
+        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.fixture = f = RefreshFixture(root, HERE / "fixtures" / "refresh-4.5.0")
+        f.enroll()
+        write_trusted(f.policy, '{"version":1,"locked":false}')
+        f.set_child(self.contacts, self.phone)
+        for name, command in ((self.contacts, "omaphone --contacts"), (self.phone, "omaphone")):
+            for directory in (f.system, f.managed):
+                write_trusted(directory / name, f.app.format(command=command))
+        self.approved = runpy.run_path(str(visibility.RUNTIME))["launch_approved"]
+        self.enterContext(patch.dict(self.approved.__globals__, {
+            "POLICY": f.policy, "INSTALL": f.receipt, "LAUNCHER_POLICY": f.child, "HELPER": f.helper,
+            "SYSTEM": f.system, "LOCAL": f.local, "DEFAULT_ENTRIES": f.managed, "TRUSTED_UID": os.getuid(),
+        }))
+        self.hypr = self.enterContext(patch("subprocess.run", autospec=True))
+        self.start = self.enterContext(patch("os.execv", autospec=True))
+
+    def assert_starts(self, name):
+        self.start.assert_called_once_with("/usr/bin/uwsm-app",
+                                          ["uwsm-app", "--", "/usr/bin/gio", "launch", str(self.fixture.system / name)])
+
+    def test_focus_unique_phone_then_deliver_contacts(self):
+        windows = [self.window, dict(self.window, mapped=False), dict(self.window, **{"class": "Other"})]
+        self.hypr.return_value.stdout = json.dumps(windows)
+        # Both compositor calls must have happened before exec replaces the process.
+        self.start.side_effect = lambda *_: self.assertEqual(self.hypr.call_count, 2)
+        self.approved(self.contacts)
+        self.assertEqual([call.args[0] for call in self.hypr.call_args_list], [
+            ["/usr/bin/hyprctl", "-j", "clients"],
+            ["/usr/bin/hyprctl", "dispatch", 'hl.dsp.focus({ window = "address:0x124a" })'],
+        ])
+        self.assert_starts(self.contacts)
+
+    def test_contacts_cold_ambiguous_or_invalid_windows_still_launch(self):
+        for clients in ([], [dict(self.window, mapped=False)], [self.window, dict(self.window, address="0xab")],
+                        [dict(self.window, address='0x1"')], [dict(self.window, address="0x0")],
+                        {"unknown": self.window}, [self.window, None]):
+            with self.subTest(clients=clients):
+                self.hypr.reset_mock()
+                self.start.reset_mock()
+                self.hypr.return_value.stdout = json.dumps(clients)
+                self.approved(self.contacts)
+                self.hypr.assert_called_once()
+                self.assert_starts(self.contacts)
+
+    def test_contacts_tolerates_unavailable_compositor_or_failed_focus(self):
+        query = subprocess.CompletedProcess([], 0, stdout=json.dumps([self.window]))
+        for effects in ([FileNotFoundError()], [subprocess.CompletedProcess([], 0, stdout=b"{")],
+                        [subprocess.TimeoutExpired("hyprctl", 2)], [query, subprocess.TimeoutExpired("hyprctl", 2)]):
+            with self.subTest(effects=effects):
+                self.start.reset_mock()
+                self.hypr.side_effect = effects
+                self.approved(self.contacts)
+                self.assert_starts(self.contacts)
+
+    def test_denied_contacts_never_focus_or_start_and_phone_launch_is_unchanged(self):
+        self.fixture.set_child(self.phone)
+        with self.assertRaises(ValueError):
+            self.approved(self.contacts)
+        self.hypr.assert_not_called()
+        self.start.assert_not_called()
+        self.approved(self.phone)
+        self.hypr.assert_not_called()
+        self.assert_starts(self.phone)
+
+
 class LauncherTests(unittest.TestCase):
     def test_child_policy_intersects_image_and_keeps_trusted_recovery_app(self):
         f = self.fixture()

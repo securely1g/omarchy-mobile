@@ -8,6 +8,7 @@ import os
 from pathlib import Path
 import re
 import stat
+import subprocess
 import sys
 import tempfile
 
@@ -124,6 +125,28 @@ def visible_default(data):
                    for key in ("Hidden", "NoDisplay"))
 
 
+def focus_phone_for_contacts():
+    """Bring the shared Phone window forward before delivering --contacts to it."""
+    hyprctl = "/usr/bin/hyprctl"
+    try:
+        result = subprocess.run([hyprctl, "-j", "clients"], capture_output=True, timeout=2, check=True)
+        clients = json.loads(result.stdout)
+        if not isinstance(clients, list) or not all(isinstance(client, dict) for client in clients):
+            return
+        phones = [client for client in clients if client.get("class") == "org.omamobile.Phone"
+                  and client.get("mapped") is True]
+        if len(phones) != 1:
+            return
+        address = phones[0].get("address")
+        if not isinstance(address, str) or not re.fullmatch(r"0x[0-9a-fA-F]{1,16}", address) or int(address, 16) == 0:
+            return
+        subprocess.run([hyprctl, "dispatch", f'hl.dsp.focus({{ window = "address:{address}" }})'],
+                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=2, check=False)
+    except (OSError, ValueError, RecursionError, subprocess.SubprocessError):
+        # A missing compositor or a window that disappeared must not swallow the tab request.
+        return
+
+
 def launch_approved(name):
     # Recheck at activation. The display may still be repainting after a save.
     if not DESKTOP_ID.fullmatch(name) or len(name) > 128:
@@ -142,6 +165,8 @@ def launch_approved(name):
                 source = LOCAL / name
             if not visible_default(trusted_bytes(source)):
                 raise ValueError("Application unavailable")
+    if name == "org.omamobile.Contacts.desktop":
+        focus_phone_for_contacts()
     os.execv("/usr/bin/uwsm-app", ["uwsm-app", "--", "/usr/bin/gio", "launch", str(SYSTEM / name)])
 
 
