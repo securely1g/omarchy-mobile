@@ -8,6 +8,7 @@ import os
 from pathlib import Path
 import re
 import stat
+import subprocess
 import sys
 import tempfile
 
@@ -19,6 +20,7 @@ SYSTEM = Path("/usr/share/applications")
 LOCAL = Path("/usr/local/share/applications")
 DEFAULT_ENTRIES = Path("/usr/share/omamobile/managed-launchers/refresh")
 LAUNCHER_POLICY = Path("/var/lib/omamobile-parental-control/launcher.json")
+APP_TIME_METER = Path("/usr/lib/omamobile/parental-app-time/meter.py")
 ADMIN = "org.homenet.ParentalControl.desktop"
 DESKTOP_ID = re.compile(r"[A-Za-z0-9_-][A-Za-z0-9_.-]*\.desktop", re.ASCII)
 TRUSTED_UID = 0
@@ -142,6 +144,14 @@ def launch_approved(name):
                 source = LOCAL / name
             if not visible_default(trusted_bytes(source)):
                 raise ValueError("Application unavailable")
+        if APP_TIME_METER.is_file():
+            try:
+                verdict = subprocess.run(["/usr/bin/python3", "-I", str(APP_TIME_METER), "can-launch", name],
+                                         timeout=3)
+            except (OSError, subprocess.TimeoutExpired) as error:
+                raise ValueError("Daily app limit unavailable") from error
+            if verdict.returncode:
+                raise ValueError("Daily app allowance unavailable")
     os.execv("/usr/bin/uwsm-app", ["uwsm-app", "--", "/usr/bin/gio", "launch", str(SYSTEM / name)])
 
 

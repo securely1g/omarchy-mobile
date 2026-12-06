@@ -155,9 +155,15 @@ class LauncherTests(unittest.TestCase):
         command = runpy.run_path(str(visibility.RUNTIME))["launch_approved"]
         env = {"POLICY": f.policy, "INSTALL": f.receipt, "LAUNCHER_POLICY": f.child, "HELPER": f.helper,
                "SYSTEM": f.system, "LOCAL": f.local, "DEFAULT_ENTRIES": f.managed, "TRUSTED_UID": os.getuid()}
+        meter = f.root / "meter.py"
+        env["APP_TIME_METER"] = meter
         with patch.dict(command.__globals__, env), patch("os.execv") as launch:
             command("music.desktop")
             launch.assert_called_once_with("/usr/bin/uwsm-app", ["uwsm-app", "--", "/usr/bin/gio", "launch", str(f.system / "music.desktop")])
+            meter.write_text("import sys\nraise SystemExit(sys.argv[1:] == ['can-launch', 'music.desktop'])\n")
+            with self.assertRaisesRegex(ValueError, "allowance"):
+                command("music.desktop")
+            self.assertEqual(launch.call_count, 1)
             f.set_child("camera.desktop")
             for name in ("music.desktop", "camera.desktop", "../music.desktop"):
                 with self.assertRaises(ValueError):
