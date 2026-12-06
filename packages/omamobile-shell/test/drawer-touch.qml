@@ -75,6 +75,45 @@ Item {
       compare(sheet.y, 0)
     }
 
+    function test_open_during_home_swipe_ignores_its_remaining_events() {
+      verify(harness.gestureBegin())
+      harness.gestureMove(80)
+      openSettled()
+      harness.gestureMove(20)
+      harness.gestureEnd(0)
+      verify(harness.opened)
+      tryCompare(harness, "progress", 1, 3000)
+      var t = touchEvent(view)
+      t.press(0, view, 60, 110).commit()
+      t.release(0, view, 60, 110).commit()
+      tryCompare(harness, "launched", ["app00"])
+    }
+
+    function test_close_during_drawer_touch_ignores_its_remaining_events() {
+      openSettled()
+      var c = handleCentre()
+      var t = touchEvent(view)
+      t.press(0, view, c.x, c.y).commit()
+      harness.close()
+      tryCompare(harness, "progress", 0, 3000)
+      drag(t, c, 90, 6, 20)
+      wait(180)
+      view.now += 180
+      t.release(0, view, c.x, c.y + 90).commit()
+      verify(!harness.opened)
+      tryCompare(harness, "progress", 0, 3000)
+    }
+
+    function test_close_cancels_an_unfinished_app_tap() {
+      openSettled()
+      var t = touchEvent(view)
+      t.press(0, view, 60, 110).commit()
+      harness.close()
+      t.release(0, view, 60, 110).commit()
+      tryCompare(harness, "progress", 0, 3000)
+      compare(harness.launched, [])
+    }
+
     function test_an_open_that_asks_focuses_the_field() {
       harness.open(JSON.stringify({ focus: true }))
       tryCompare(harness, "progress", 1, 3000)

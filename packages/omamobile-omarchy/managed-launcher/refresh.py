@@ -8,6 +8,7 @@ import os
 from pathlib import Path
 import re
 import stat
+import subprocess
 import sys
 import tempfile
 
@@ -124,6 +125,30 @@ def visible_default(data):
                    for key in ("Hidden", "NoDisplay"))
 
 
+def reuse_or_start_on_phone(name, command):
+    """Use the stock window matcher and placement with a trusted system desktop entry."""
+    launcher = "/usr/bin/omamobile-launch"
+    session = dict(os.environ, OMAMOBILE_HYPRCTL="/usr/bin/hyprctl")
+    lookup = dict(session, XDG_DATA_HOME="/usr/share", XDG_DATA_DIRS="/usr/share")
+    try:
+        match = subprocess.run([launcher, "match", name.removesuffix(".desktop")], env=lookup,
+                               capture_output=True, timeout=3)
+        if match.returncode == 1 and not match.stdout and not match.stderr:
+            # A cold start gets the same empty workspace as an ordinary drawer launch.
+            os.execve(launcher, [launcher, "cmd", "--", *command], session)
+            return True
+        address = re.fullmatch(rb"(0x[0-9a-fA-F]{1,16}) [^\r\n]*\n?", match.stdout)
+        if match.returncode != 0 or not address or int(address[1], 16) == 0:
+            return False
+        target = address[1].decode("ascii")
+        focus = subprocess.run(["/usr/bin/hyprctl", "dispatch", f'hl.dsp.focus({{ window = "address:{target}" }})'],
+                               capture_output=True, timeout=2)
+        # Contacts uses Phone's window but must still send its --contacts command line.
+        return focus.returncode == 0 and focus.stdout.strip() == b"ok" and name != "org.omamobile.Contacts.desktop"
+    except (OSError, subprocess.SubprocessError):
+        return False
+
+
 def launch_approved(name):
     # Recheck at activation. The display may still be repainting after a save.
     if not DESKTOP_ID.fullmatch(name) or len(name) > 128:
@@ -142,7 +167,9 @@ def launch_approved(name):
                 source = LOCAL / name
             if not visible_default(trusted_bytes(source)):
                 raise ValueError("Application unavailable")
-    os.execv("/usr/bin/uwsm-app", ["uwsm-app", "--", "/usr/bin/gio", "launch", str(SYSTEM / name)])
+    command = ["/usr/bin/uwsm-app", "--", "/usr/bin/gio", "launch", str(SYSTEM / name)]
+    if not reuse_or_start_on_phone(name, command):
+        os.execv(command[0], ["uwsm-app", *command[1:]])
 
 
 def desktop_files(directory):
