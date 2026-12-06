@@ -1,0 +1,97 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: MIT
+"""Stage the ordinary bedtime overlay from a read-only, qualified ARM root image."""
+import argparse
+import base64
+import hashlib
+import json
+from pathlib import Path
+import runpy
+import subprocess
+import tempfile
+
+HERE = Path(__file__).resolve().parent
+LOCK = "/usr/share/omarchy/shell/plugins/lock/"
+PAMS = {
+    "password": "1740b095412602a0db96fb810e0782ce9f3f155d489da4cb98db36d5b592baac",
+    "fingerprint": "9bc954c52ba79d0ca7511129cb7edda8b1196bca0fa0c5729b2f3306ef993dd9",
+}
+READER = "/usr/lib/omamobile-parental-bedtime/reader.py"
+
+
+def digest(raw):
+    return hashlib.sha256(raw).hexdigest()
+
+
+def qualified_file(image, path, expected):
+    raw = subprocess.check_output(["debugfs", "-R", "cat " + path, image], stderr=subprocess.DEVNULL)
+    if digest(raw) != expected:
+        raise ValueError("Unsupported ARM rootfs source: " + path)
+    return raw
+
+
+def compose(image, native):
+    recipe = runpy.run_path(str(native / "build.py"))
+    with tempfile.TemporaryDirectory() as temp:
+        root = Path(temp)
+        for name, expected in recipe["QUALIFIED_SHA256"].items():
+            (root / name).write_bytes(qualified_file(image, LOCK + name, expected))
+        originals, prepared = recipe["build"](root)
+        guard = root / "ScreenTimeGuard.qml"
+        guard.write_bytes(prepared[LOCK + guard.name])
+        subprocess.run(
+            ["patch", "--quiet", "--forward", "--fuzz=0", guard, "-i", HERE / "guard-qml.patch"],
+            check=True,
+        )
+        prepared[LOCK + guard.name] = guard.read_bytes()
+    for mechanism, expected in PAMS.items():
+        pam = "/etc/pam.d/omarchy-lock-" + mechanism
+        base = "/etc/pam.d/omarch-phone-screen-" + mechanism + "-base"
+        original = qualified_file(image, pam, expected)
+        wrapper = recipe["pam_wrapper"](mechanism)
+        old = b"/usr/local/libexec/omarch-phone-screen-time"
+        if wrapper.count(old) != 2:
+            raise ValueError("Unexpected native PAM checks")
+        originals.update({pam: original, base: None})
+        prepared.update({pam: wrapper.replace(old, READER.encode("ascii")), base: original})
+    files = {}
+    for target, data in sorted(prepared.items()):
+        old = originals[target]
+        files[target] = {
+            "before": digest(old) if old is not None else None,
+            "after": digest(data), "mode": 0o644, "data": base64.b64encode(data).decode("ascii"),
+        }
+    return {"version": 1, "reader_sha256": digest((HERE / "reader.py").read_bytes()), "files": files}
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    action = parser.add_mutually_exclusive_group(required=True)
+    action.add_argument("--rootfs", type=Path)
+    action.add_argument("--verify", type=Path, metavar="DIRECTORY")
+    parser.add_argument("--output", type=Path, default=HERE / "prebuilt/overlay.json")
+    parser.add_argument("--native-source", type=Path,
+                        default=HERE.parent / "omamobile-omarchy/managed-lock")
+    args = parser.parse_args()
+    if args.verify is not None:
+        target = args.verify / "overlay.json"
+        if digest(target.read_bytes()) != (HERE / "overlay.sha256").read_text().strip():
+            parser.exit(1, "Staged bedtime overlay does not match the qualified digest.\n")
+        return
+    bundle = compose(args.rootfs, args.native_source)
+    args.output.parent.mkdir(parents=True, exist_ok=True)
+    encoded = (json.dumps(bundle, sort_keys=True, separators=(",", ":")) + "\n").encode("ascii")
+    with tempfile.NamedTemporaryFile(dir=args.output.parent, delete=False) as stream:
+        staged = Path(stream.name)
+        try:
+            stream.write(encoded)
+            stream.flush()
+            staged.chmod(0o644)
+            staged.replace(args.output)
+        finally:
+            staged.unlink(missing_ok=True)
+    print(digest(encoded), args.output)
+
+
+if __name__ == "__main__":
+    main()

@@ -1,0 +1,14 @@
+[Trigger]
+Operation = Upgrade
+Operation = Remove
+Type = Package
+Target = omarchy
+Target = omamobile-omarchy
+Target = omamobile-shell
+Target = omamobile-parental-bedtime
+
+[Action]
+Description = Check for an active local bedtime lock overlay
+When = PreTransaction
+Exec = /usr/bin/python3 -I /usr/lib/omamobile-parental-bedtime/guard.py preflight-update
+AbortOnFail
