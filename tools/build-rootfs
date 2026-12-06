@@ -165,18 +165,21 @@ command -v flock >/dev/null || alarm_die "flock not found (util-linux)"
 exec {lock}>"$out/.$name.lock"
 flock -n "$lock" || alarm_die "already building $name in $out"
 work=$(mktemp -d "$out/.$name.XXXXXX")
-volume=""
+volume="" preset_stage=""
 cleanup() {
   [[ -z $volume ]] || docker volume rm -f "$volume" >/dev/null 2>&1 || true
+  [[ -z $preset_stage ]] || rm -rf "$preset_stage"
   rm -rf "$work"
 }
 trap cleanup EXIT
 
 preset_mount=() preset_smoke=()
 if [[ -n $PARENT_SSH_PRESET ]]; then
-  python3 -I tools/lib/parent_ssh_preset.py "$PARENT_SSH_PRESET" "$work/parent-ssh.pub"
-  preset_mount=(-v "$work/parent-ssh.pub:/parent-ssh-preset:ro" -e PARENT_SSH_PRESET=1)
-  preset_smoke=("$work/parent-ssh.pub")
+  # A separate directory keeps the same file out of the writable /out mount.
+  preset_stage=$(mktemp -d "$out/.parent-ssh-preset.XXXXXX")
+  python3 -I tools/lib/parent_ssh_preset.py "$PARENT_SSH_PRESET" "$preset_stage/parent-ssh.pub"
+  preset_mount=(-v "$preset_stage/parent-ssh.pub:/parent-ssh-preset:ro" -e PARENT_SSH_PRESET=1)
+  preset_smoke=("$preset_stage/parent-ssh.pub")
 fi
 
 alarm_fetch

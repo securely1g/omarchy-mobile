@@ -59,7 +59,7 @@ fi
 [[ ${FAIL_BUILD:-0} != 1 ]] || exit 1
 printf '%s\n' "$device" > "$work/rootfs.img"
 if [[ -n $preset || -n $preset_enabled ]]; then
-  [[ -f $preset && $preset_enabled == 1 ]]
+  [[ -f $preset && $preset_enabled == 1 && $preset != "$work/"* ]]
   cat "$preset" >> "$work/rootfs.img"
 fi
 printf '%s\n' "$kernel_package" > "$T/kernel-package.$device"
@@ -142,6 +142,7 @@ done
 build first --parent-ssh-preset '' > "$t/blank-preset.log" 2>&1 ||
   { cat "$t/blank-preset.log"; fail "an empty preset option keeps the ordinary root"; }
 [[ $(zstd -qdc "$image") == first ]] || fail "the ordinary build gains no preset"
+[[ -z $(find "$R/out" -maxdepth 1 -type d -name '.parent-ssh-preset.*') ]] || fail "temporary preset copies are removed"
 echo 'ok - optional parent public key is staged read-only, verified, and absent by default'
 
 # The [omamobile] channel the image follows: stable by default, local for a
