@@ -205,6 +205,7 @@ Item {
     var payload = ({})
     try { payload = JSON.parse(payloadJson || "{}") } catch (e) { payload = ({}) }
     var gesture = payload.gesture === true
+    cancelDrawerGestures()
     query = typeof payload.query === "string" ? payload.query : ""
     refreshApps()
     opened = true
@@ -220,10 +221,9 @@ Item {
   // focus back first, so nothing asks for the keyboard as the drawer goes.
   function close() {
     if (input.activeFocus) sheet.forceActiveFocus()
+    cancelDrawerGestures()
     opened = false
     query = ""
-    homeSwipe = false
-    pulling = false
     settleTo(false, gestureSpeed)
     gestureSpeed = 0
   }
@@ -346,6 +346,14 @@ Item {
     easing.type: Easing.OutCubic
     property bool toOpen: false
     onFinished: root.settled(settle.toOpen)
+  }
+
+  // An explicit open or close supersedes a finger that is still down.
+  // Its remaining move and release events must leave the new position alone.
+  function cancelDrawerGestures() {
+    homeSwipe = false
+    pullPoint.candidate = false
+    pulling = false
   }
 
   // Ease to open or closed from wherever the drawer is; speed is the
@@ -780,6 +788,7 @@ Item {
     Rectangle {
       id: sheet
       objectName: "drawer"
+      enabled: root.opened
       width: parent.width
       height: parent.height
       // Moved, never re-laid out: only y changes with the finger. Opaque,
