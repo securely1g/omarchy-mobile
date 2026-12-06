@@ -2,7 +2,7 @@
 pkgname=omamobile-parental-control-integration
 pkgver=$(cat "${startdir:-.}/version")
 pkgrel=1
-pkgdesc="Privileged app filter operations for Parental Control on Omamobile"
+pkgdesc="Privileged app filtering, bedtime and PIN operations for Parental Control on Omamobile"
 arch=(any)
 url="https://github.com/securely1g/omarchy-mobile"
 license=(MIT)

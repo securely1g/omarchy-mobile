@@ -47,9 +47,10 @@ class LocalControlTests(unittest.TestCase):
         self.clock = 1_000
         self.control = self.make_controller()
 
-    def make_controller(self, compatible=True):
+    def make_controller(self, compatible=True, bedtime_ready=False):
         return ops.ParentalControl(
-            self.storage, lambda: self.apps, lambda: compatible, lambda: self.clock
+            self.storage, lambda: self.apps, lambda: compatible, lambda: self.clock,
+            bedtime_ready=lambda: bedtime_ready,
         )
 
     def failure(self, error, verb, **request):
@@ -124,6 +125,42 @@ class LocalControlTests(unittest.TestCase):
         self.failure("invalid-pin", "unlock", pin="816973")
         self.assertEqual([], self.control.run("unlock", {"pin": "135792"})["allowed"])
         self.assertEqual(0, self.read(ops.CREDENTIAL_FILE)["failures"])
+
+    def test_initialize_is_idempotent_and_preserves_an_existing_pin(self):
+        first = {"new_pin": "816973"}
+        self.assertEqual({"ok": True, "created": True}, self.control.run("initialize", first))
+        before = (self.root / ops.CREDENTIAL_FILE).read_bytes()
+        self.assertEqual({"ok": True, "created": False},
+                         self.control.run("initialize", {"new_pin": "989898"}))
+        self.assertEqual(before, (self.root / ops.CREDENTIAL_FILE).read_bytes())
+        self.assertEqual([], self.control.run("unlock", {"pin": "816973"})["allowed"])
+
+    def test_bedtime_is_separate_authenticated_and_reversible(self):
+        self.setup_pin()
+        self.control.run("apply", {"pin": "816973", "allowed": ["omacam.desktop"]})
+        launcher = (self.root / ops.POLICY_FILE).read_bytes()
+        bedtime = self.control.run("get-bedtime", {"pin": "816973"})
+        self.assertEqual({"bedtime": ops.BEDTIME_DEFAULT, "available": False}, bedtime)
+        self.assertFalse((self.root / ops.BEDTIME_FILE).exists())
+        proposed = {"start": "22:30", "end": "06:00", "enabled": True}
+        self.failure("bedtime-unavailable", "set-bedtime", pin="816973", **proposed)
+        self.control = self.make_controller(bedtime_ready=True)
+        self.failure("invalid-pin", "set-bedtime", pin="000000", **proposed)
+        self.assertFalse((self.root / ops.BEDTIME_FILE).exists())
+        self.control.run("set-bedtime", {"pin": "816973", **proposed})
+        self.assertEqual(ops.BEDTIME_DEFAULT | proposed, self.read(ops.BEDTIME_FILE))
+        self.assertEqual(0o644, stat.S_IMODE((self.root / ops.BEDTIME_FILE).stat().st_mode))
+        self.control = self.make_controller(bedtime_ready=False)
+        self.control.run("set-bedtime", {"pin": "816973", **(proposed | {"enabled": False})})
+        self.assertEqual(ops.BEDTIME_DEFAULT, self.read(ops.BEDTIME_FILE))
+        self.assertEqual(launcher, (self.root / ops.POLICY_FILE).read_bytes())
+
+    def test_bedtime_rejects_invalid_clock_inputs(self):
+        request = {"pin": "816973", "start": "22:30", "end": "06:00", "enabled": True}
+        raw = lambda fields: json.dumps(request | fields).encode("ascii")
+        for fields in ({"end": "24:00"}, {"end": "22:30"}, {"enabled": 1}, {"start": "2:30"}):
+            with self.subTest(fields=fields), self.assertRaisesRegex(ops.Rejected, "invalid-bedtime"):
+                ops.request_from_bytes("set-bedtime", raw(fields))
 
     def test_install_gate_and_unknown_apps_leave_policy_unchanged(self):
         self.setup_pin()
@@ -262,6 +299,8 @@ class InputsAndPackageTests(unittest.TestCase):
         for uid, args, admin, error in (
             (1000, ["status"], False, "not-authorized"),
             (0, ["set-up"], False, "invalid-request"),
+            (1000, ["initialize"], True, "not-authorized"),
+            (0, ["initialize"], False, "invalid-request"),
             (0, ["apply"], True, "invalid-request"),
             (0, ["status", "extra"], False, "invalid-request"),
         ):
