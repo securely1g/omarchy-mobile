@@ -102,7 +102,9 @@ def status(raw, now):
 
     blocked = blocked_at(now)
     whole = now.replace(microsecond=0)
-    refresh = whole + timedelta(seconds=60 if raw is not None else 1)
+    # Background observation is independent of permission to finish unlock.
+    # A disabled schedule has no earlier window transition.
+    refresh = whole + timedelta(seconds=60)
     # Scan UTC seconds so offsets, folds and DST gaps use the same rule as PAM.
     if enabled:
         for offset in range(1, 61):

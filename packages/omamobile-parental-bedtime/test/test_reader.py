@@ -1,10 +1,12 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: MIT
 import base64
-from datetime import datetime
+from datetime import datetime, timedelta
 import hashlib
 import json
 import os
+import runpy
+import shutil
 from pathlib import Path
 import sys
 import tempfile
@@ -34,6 +36,20 @@ class ScheduleTest(unittest.TestCase):
                 self.assertGreater(datetime.fromisoformat(state["validUntil"]), instant)
                 if when.endswith("59.999999Z"):
                     self.assertEqual(state["refreshAfter"], "2026-12-06T06:30:00Z")
+
+    def test_disabled_poll_late_by_three_seconds_is_not_a_missed_bedtime_deadline(self):
+        now = datetime.fromisoformat("2026-12-06T06:29:59.750000Z")
+        for raw in (None, schedule(enabled=False)):
+            with self.subTest(raw=raw):
+                state = reader.status(raw, now)
+                expires = datetime.fromisoformat(state["validUntil"])
+                horizon = datetime.fromisoformat(state["refreshAfter"])
+                self.assertEqual(expires - now, timedelta(milliseconds=250))
+                self.assertEqual(horizon - now, timedelta(seconds=59, milliseconds=250))
+                self.assertLess(expires, now + timedelta(seconds=3))
+                self.assertGreater(horizon, now + timedelta(seconds=8))
+        active = reader.status(schedule(), now)
+        self.assertEqual(active["refreshAfter"], active["validUntil"])
 
     def test_same_day_dst_folds_gaps_and_inactive_state(self):
         for a, b, when, expected in [
@@ -88,6 +104,35 @@ class ScheduleTest(unittest.TestCase):
 
 
 class PayloadTest(unittest.TestCase):
+    def test_busy_compositor_does_not_lock_an_unrestricted_session(self):
+        harness = HERE.parent / "omamobile-omarchy/test/managed-lock.py"
+        if not harness.exists() or not shutil.which("node"):
+            self.skipTest("Requires the Mobile checkout and its native Node test harness")
+        # Exercise the actual QML handlers with a delayed Qt tick. No real
+        # suspend: system uptime and the fake wall clock advance together.
+        javascript = runpy.run_path(str(harness))["javascript"]
+        bundle = json.loads((HERE / "prebuilt/overlay.json").read_bytes())
+        with tempfile.TemporaryDirectory() as temp:
+            native = Path(temp)
+            for path, record in bundle["files"].items():
+                if path.endswith(("/ScreenTimeGuard.qml", "/ScreenTimeDecision.js")):
+                    (native / Path(path).name).write_bytes(base64.b64decode(record["data"]))
+            javascript.__globals__["SOURCE"] = native
+            instant = datetime.fromisoformat("2026-11-16T06:29:59.100Z")
+            decision = json.dumps(json.dumps(reader.status(None, instant)))
+            javascript("""
+const f = fixture('local-bedtime');
+f.ctx.clocksContinuous();
+f.ctx.refresh();
+f.finish(RESPONSE);
+assert(f.ctx.configured && !f.ctx.blocked);
+f.clock.now += 3500;
+f.ctx.bootUptime.text = () => '103.50 170.00';
+f.ctx.tick();
+assert(f.ctx.configured && !f.ctx.blocked);
+assert.equal(f.ctx.allowedNow(), false);
+""".replace("RESPONSE", decision))
+
     def test_qualified_qml_pam_and_reader_are_bound(self):
         raw = (HERE / "prebuilt/overlay.json").read_bytes()
         self.assertEqual(hashlib.sha256(raw).hexdigest(), (HERE / "overlay.sha256").read_text().strip())
@@ -101,6 +146,7 @@ class PayloadTest(unittest.TestCase):
             self.assertEqual(row["mode"], 0o644)
             if path.endswith("ScreenTimeGuard.qml"):
                 self.assertIn(str(reader.POLICY).encode(), data)
+                self.assertIn(b'decision.reason === "disabled" ? Math.min(refreshAfter, Date.now() + 5000) : refreshAfter', data)
                 self.assertNotIn(b"parent-screen-enrollment.json", data)
                 self.assertIn(b'"/usr/lib/omamobile-parental-bedtime/reader.py", "status-stream"', data)
             elif path.startswith("/etc/pam.d/omarchy-lock-"):

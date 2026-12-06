@@ -29,16 +29,20 @@
      var decision = Decision.parse(String(text || ""), code, startedAt, Date.now(), expectedDevice)
      if (!decision) {
        // A whole-second boundary can overtake a healthy check. It grants
-@@ -151,7 +149,7 @@
+@@ -150,8 +148,10 @@
+       evaluatedAt = decision.evaluatedMs
        validUntil = decision.validUntilMs
        refreshAfter = decision.refreshAfterMs
-       nextRefresh = refreshAfter
+-      nextRefresh = refreshAfter
 -      message = blocked ? "Bedtime. Your parent can allow more time." : ""
++      // Probe for activation even when the policy file did not exist at startup.
++      // This polling time grants no unlock permission and is not a schedule boundary.
++      nextRefresh = decision.reason === "disabled" ? Math.min(refreshAfter, Date.now() + 5000) : refreshAfter
 +      message = blocked ? "Bedtime is on." : ""
        var token = checkingUnlock
        var authorize = token >= 0 && pendingUnlock === token
          && checkingGeneration === generation && allowedNow()
-@@ -209,13 +207,6 @@
+@@ -209,13 +209,6 @@
    }
 
    FileView {
@@ -52,7 +56,7 @@
      id: bootUptime
      path: "/proc/uptime"
      preload: false
-@@ -232,7 +223,7 @@
+@@ -232,7 +225,7 @@
 
    Process {
      id: policyCheck
@@ -61,7 +65,7 @@
      stdinEnabled: true
      clearEnvironment: true
      environment: ({ "PATH": "/usr/bin:/bin", "LANG": "C.UTF-8" })
-@@ -263,16 +254,12 @@
+@@ -263,16 +256,12 @@
    }
 
    FileView {
