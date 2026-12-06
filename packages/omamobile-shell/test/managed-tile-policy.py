@@ -58,6 +58,14 @@ class ManagedTilePolicyTests(unittest.TestCase):
         self.assertEqual(UI.bundle_policy(NOVEMBER, self.write(policy), APPS),
                          {**policy, 'allowedDesktopIds': APPS})
 
+    def test_app_limits_and_explicit_owner_share_managed_settings(self):
+        limits = {'version': 1, 'timezone': 'UTC', 'accounts': {'student': {'omacam.desktop': 10}}}
+        doc = {**BASE, 'appTimeLimits': limits, 'appTimeLimitsSource': 'configMap'}
+        self.assertEqual(UI.bundle_policy(NOVEMBER, self.write(doc), APPS), {**doc, 'allowedDesktopIds': APPS})
+        for bad in ({'appTimeLimits': None}, {'appTimeLimitsSource': 'configMap'},
+                    {'appTimeLimits': limits, 'appTimeLimitsSource': 'user'}):
+            self.assertFalse(UI.valid_ui_policy({**BASE, **bad}))
+
     def test_ui_overlay_preserves_live_schedule_on_install_and_rollback(self):
         for preexisting in (False, True):
             with self.subTest(preexisting=preexisting):
@@ -82,10 +90,12 @@ class ManagedTilePolicyTests(unittest.TestCase):
                     self.assertEqual(live['screenTime'], initial['screenTime'] if preexisting else SCREEN_TIME)
                     granted = {**SCREEN_TIME, 'revision': 6, 'override': {
                         'startsAt': '2030-01-01T22:30:00Z', 'expiresAt': '2030-01-01T23:00:00Z'}}
-                    self.write({**live, 'screenTime': granted})
+                    limits = {'version': 1, 'timezone': 'UTC', 'accounts': {'child': {'sample.desktop': 30}}}
+                    self.write({**live, 'screenTime': granted, 'appTimeLimits': limits, 'appTimeLimitsSource': 'configMap'})
                     UI.rollback()
                     self.assertEqual(UI.read_ui_policy(self.policy),
-                                     {**BASE, 'locked': False, 'screenTime': granted})
+                                     {**BASE, 'locked': False, 'screenTime': granted,
+                                      'appTimeLimits': limits, 'appTimeLimitsSource': 'configMap'})
 
     def test_desktop_policy_composition_preserves_deployment_allowlist(self):
         policy = {**with_tiles({'wifi': {'details': 'block'}}), 'allowedDesktopIds': APPS}

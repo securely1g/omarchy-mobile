@@ -3,7 +3,7 @@
 """Run offline tests for the packaged local app filter."""
 
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import redirect_stdout
+from contextlib import nullcontext, redirect_stdout
 import hashlib
 import importlib.util
 from io import StringIO
@@ -21,6 +21,7 @@ import xml.etree.ElementTree as ET
 
 
 PACKAGE = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(PACKAGE))
 SPEC = importlib.util.spec_from_file_location("operations", PACKAGE / "operations.py")
 ops = importlib.util.module_from_spec(SPEC)
 sys.dont_write_bytecode = True
@@ -154,6 +155,142 @@ class LocalControlTests(unittest.TestCase):
         self.control.run("set-bedtime", {"pin": "816973", **(proposed | {"enabled": False})})
         self.assertEqual(ops.BEDTIME_DEFAULT, self.read(ops.BEDTIME_FILE))
         self.assertEqual(launcher, (self.root / ops.POLICY_FILE).read_bytes())
+
+    def test_account_app_limits_merge_under_shared_lock(self):
+        self.setup_pin()
+        app_id = "omacam.desktop"
+        account = "student"
+        self.control.account = lambda: account
+        self.control.limits_ready = lambda: True
+        policy = self.root / ops.app_time_limits.POLICY.name
+        def access(request):
+            return self.control.account_limits(self.storage, self.control.account(), request)
+        self.control.app_limits = access
+        get = lambda: self.control.run("get-app-time-limits", {"pin": "816973"})
+        def save(previous, limits):
+            return self.control.run("set-app-time-limits", {"pin": "816973", "previous": previous, "limits": limits})
+        snapshot = get()
+        self.assertEqual({"account": account, "timezone": "America/Los_Angeles", "limits": {},
+                          "available": True, "managedByConfigMap": False, "visible": None}, snapshot)
+        self.assertFalse(policy.exists())
+        owner_fields = {"version": 1, "locked": True, "allowedDesktopIds": [app_id],
+                        "screenTime": {"revision": 27}, "unrelated": {"test": True}}
+        old_app = "uninstalled.desktop"
+        section = {"version": 1, "timezone": "Europe/London", "accounts": {
+            "sibling": {app_id: 2}, account: {old_app: 9}}}
+        policy.write_text(json.dumps({**owner_fields, "appTimeLimits": section}))
+        policy.chmod(0o640)
+        self.failure("invalid-pin", "set-app-time-limits", pin="010101", previous={}, limits={app_id: 30})
+        self.assertEqual({old_app: 9}, get()["limits"])
+        self.assertEqual("Europe/London", get()["timezone"])
+        self.assertEqual([app_id], get()["visible"])
+        original = policy.read_bytes()
+        with self.assertRaisesRegex(ops.Rejected, "app-limits-changed"):
+            save({}, {app_id: 30})
+        with self.assertRaisesRegex(ops.Rejected, "app-limits-changed"):
+            save({old_app: 9}, {old_app: 4})
+        self.assertEqual(original, policy.read_bytes())
+        self.assertEqual({"ok": True}, save({old_app: 9}, {old_app: 9, app_id: 30}))
+        saved = self.read(policy.name)
+        self.assertEqual(owner_fields, {k: v for k, v in saved.items() if k != "appTimeLimits"})
+        self.assertEqual({"sibling": {app_id: 2}, account: {old_app: 9, app_id: 30}}, saved["appTimeLimits"]["accounts"])
+        self.assertEqual(0o640, stat.S_IMODE(policy.stat().st_mode))
+        self.assertTrue((self.root / ".parent-ui-policy.lock").is_file())
+        # Clearing only the visible limit preserves the dormant, hidden app.
+        self.assertEqual({"ok": True}, save(get()["limits"], {app_id: 0, old_app: 9}))
+        self.assertEqual({"sibling": {app_id: 2}, account: {old_app: 9}}, self.read(policy.name)["appTimeLimits"]["accounts"])
+        account = "sibling"
+        saved = self.read(policy.name)
+        saved["appTimeLimitsSource"] = "configMap"
+        policy.write_text(json.dumps(saved))
+        self.assertTrue(get()["managedByConfigMap"])
+        with self.assertRaisesRegex(ops.Rejected, "app-limits-managed"):
+            save(get()["limits"], {})
+        self.assertEqual(saved, self.read(policy.name))
+
+    def test_different_users_do_not_overwrite_each_others_quota_updates(self):
+        def apply(name):
+            self.control.account_limits(self.storage, name, {"previous": {}, "limits": {"omacam.desktop": 17}})
+        self.control.limits_ready = lambda: True
+        accounts = [f"student{n}" for n in range(12)]
+        with ThreadPoolExecutor(4) as pool:
+            list(pool.map(apply, accounts))
+        document = self.read(ops.app_time_limits.POLICY.name)
+        self.assertFalse(document["locked"])
+        self.assertEqual({name: {"omacam.desktop": 17} for name in accounts}, document["appTimeLimits"]["accounts"])
+        self.control.limits_ready = lambda: False
+        before = (self.root / ops.app_time_limits.POLICY.name).read_bytes()
+        with self.assertRaisesRegex(ops.Rejected, "app-limits-unavailable"):
+            self.control.account_limits(self.storage, accounts[0], {"previous": {"omacam.desktop":17}, "limits":{"omacam.desktop":8}})
+        self.assertEqual(before, (self.root / ops.app_time_limits.POLICY.name).read_bytes())
+        for name in accounts:
+            self.control.account_limits(self.storage, name, {"previous": {"omacam.desktop":17}, "limits": {}})
+        self.assertEqual({"version": 1, "locked": False}, self.read(ops.app_time_limits.POLICY.name))
+
+    def test_quota_schema_protected_apps_and_caller_scope(self):
+        quota = ops.app_time_limits
+        wire = {"pin": "816973", "previous": {}, "limits": {"omacam.desktop": 30}}
+        self.assertEqual(wire, ops.request_from_bytes("set-app-time-limits", json.dumps(wire).encode()))
+        for value in (True, False, "30", -1, 1441, 1.5, 18.0):
+            with self.subTest(value=value), self.assertRaisesRegex(ops.Rejected, "invalid-app-limit"):
+                ops.request_from_bytes("set-app-time-limits", json.dumps(wire | {"limits": {"x.desktop":value}}).encode())
+        for app_id in ("../tiktok.desktop", "bad/path.desktop", "not-desktop", *quota.PROTECTED_IDS):
+            self.assertFalse(quota.valid_limits({app_id: 30}))
+        for app_id in quota.PROTECTED_IDS:
+            self.assertTrue(quota.valid_limits({app_id: 0}))
+        with self.assertRaisesRegex(ops.Rejected, "invalid-request"):
+            ops.request_from_bytes("set-app-time-limits", json.dumps(wire | {"account":"someone"}).encode())
+        with patch.dict(os.environ, {"PKEXEC_UID": "1200"}), patch.object(ops.pwd, "getpwuid") as lookup:
+            lookup.return_value.pw_name = "student"
+            self.assertEqual("student", ops.caller_account())
+            lookup.assert_called_once_with(1200)
+        with patch.dict(os.environ, {"PKEXEC_UID": "0"}), self.assertRaisesRegex(ops.Rejected, "not-authorized"):
+            ops.caller_account()
+        section = {"version": 1, "timezone": "America/Los_Angeles", "accounts": {"student": {"a.desktop": 1440}}}
+        doc = {"version": 1, "locked": False, "appTimeLimits": section}
+        self.assertEqual(section, quota.section(doc))
+        for bad in ({"accounts": {"root": {"a.desktop": 30}}}, {"accounts": {"a/b": {}}},
+                    {"timezone": "../etc/foo"}, {"timezone": "NoSuch/Here"}, {"version": True}):
+            with self.assertRaises(ValueError):
+                quota.section(doc | {"appTimeLimits": section | bad})
+        path = self.root / quota.POLICY.name
+        receipt = self.root / "parent-ui-install.json"
+        receipt.write_bytes(b"{}")
+        receipt.chmod(0o600)
+        with self.assertRaisesRegex(ValueError, "Missing enrolled"):
+            quota.read_document(self.storage)
+        self.assertFalse(path.exists())
+        path.symlink_to(self.root / "parent-ui-install.json")
+        with self.assertRaises(OSError):
+            quota.read_document(self.storage)
+
+    def test_visible_quota_selection_uses_both_filters_and_normalizes_zero(self):
+        quota = ops.app_time_limits
+        self.control.limits_ready = lambda: True
+        old = {"omacam.desktop": 30, "offline.desktop": 8, "zero.desktop": 0}
+        shared = {"version": 1, "locked": True, "allowedDesktopIds": ["omacam.desktop", "other.desktop"],
+                  "appTimeLimits": {"version": 1, "timezone": "UTC", "accounts": {"student": old}}}
+        self.storage.replace_json(quota.POLICY.name, shared, 0o644)
+        def selected(enabled, apps):
+            self.storage.replace_json(ops.POLICY_FILE, {"version": 1, "enabled": enabled, "allowed": apps}, 0o644)
+        def get():
+            return self.control.account_limits(self.storage, "student", {})
+        def save(previous, limits):
+            return self.control.account_limits(self.storage, "student", {"previous": previous, "limits": limits})
+        selected(True, ["omacam.desktop", "offline.desktop"])
+        self.assertEqual(["omacam.desktop"], get()["visible"])
+        self.assertEqual({"omacam.desktop": 30, "offline.desktop": 8}, get()["limits"])
+        with patch("operations.open_directory", return_value=nullcontext(self.fd)), patch(
+                "operations.TrustedDirectory", return_value=self.storage):
+            self.assertEqual(("UTC", {"omacam.desktop": 30}), quota.read_effective_limits("student"))
+            selected(True, ["other.desktop"])
+            self.assertEqual(("UTC", {}), quota.read_effective_limits("student"))
+        with self.assertRaisesRegex(ops.Rejected, "app-limits-changed"):
+            save(old, {"offline.desktop": 8, "omacam.desktop": 0})
+        selected(False, [])
+        self.assertEqual(["omacam.desktop", "other.desktop"], get()["visible"])
+        self.assertEqual({"ok": True}, save(old, {"offline.desktop": 8, "omacam.desktop": 0}))
+        self.assertEqual({"offline.desktop": 8}, get()["limits"])
 
     def test_bedtime_rejects_invalid_clock_inputs(self):
         request = {"pin": "816973", "start": "22:30", "end": "06:00", "enabled": True}

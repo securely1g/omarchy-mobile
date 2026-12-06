@@ -8,6 +8,7 @@ import hashlib
 import hmac
 import json
 import os
+import pwd
 from pathlib import Path
 import re
 import secrets
@@ -16,6 +17,8 @@ import stat
 import subprocess
 import sys
 import time
+
+import app_time_limits
 
 
 STATE_DIR = Path("/var/lib/omamobile-parental-control")
@@ -77,6 +80,8 @@ ARGS = {
     "change-pin": {"pin", "new_pin"},
     "set-up": {"new_pin"},
     "initialize": {"new_pin"},
+    "get-app-time-limits": {"pin"},
+    "set-app-time-limits": {"pin", "previous", "limits"},
     "get-bedtime": {"pin"},
     "set-bedtime": {"pin", "enabled", "start", "end"},
 }
@@ -95,7 +100,9 @@ def unique_object(pairs):
 
 
 def parse_json(data):
-    return json.loads(data.decode("utf-8"), object_pairs_hook=unique_object)
+    def nonfinite(token):
+        raise ValueError("Non-finite JSON number")
+    return json.loads(data.decode("utf-8"), object_pairs_hook=unique_object, parse_constant=nonfinite)
 
 
 def canonical_id(value):
@@ -135,6 +142,10 @@ def request_from_bytes(verb, data):
             raise Rejected("invalid-request")
     if "allowed" in request and not id_list(request["allowed"]):
         raise Rejected("invalid-request")
+    if verb == "set-app-time-limits" and not all(
+        app_time_limits.valid_limits(request[field]) for field in ("previous", "limits")
+    ):
+        raise Rejected("invalid-app-limit")
     if verb == "set-bedtime" and not valid_bedtime(request):
         raise Rejected("invalid-bedtime")
     return request
@@ -229,9 +240,9 @@ class TrustedDirectory:
                 pass
 
     @contextmanager
-    def locked(self):
+    def locked(self, name=LOCK_FILE):
         fd = os.open(
-            LOCK_FILE,
+            name,
             os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC,
             0o600,
             dir_fd=self.fd,
@@ -284,6 +295,34 @@ def bedtime_supported():
         status = parse_json(result.stdout)
         return type(status) is dict and status.get("installed") is True and status.get("compatible") is True
     except (OSError, Rejected, ValueError, subprocess.SubprocessError):
+        return False
+
+
+def caller_account():
+    # pkexec supplies the invoking user's UID after active-local authorization.
+    try:
+        uid = int(os.environ["PKEXEC_UID"])
+        account = pwd.getpwuid(uid).pw_name
+    except (KeyError, ValueError, OverflowError) as exc:
+        raise Rejected("not-authorized") from exc
+    if not 1000 <= uid < 65534 or not app_time_limits.valid_account(account):
+        raise Rejected("not-authorized")
+    return account
+
+
+def app_limits_supported():
+    try:
+        for path in (Path("/usr/lib/omamobile/parental-app-time/meter.py"),
+                     Path("/usr/lib/systemd/user/omamobile-sleepd.service.d/parental-app-time.conf")):
+            installed_file(path)
+        # Older managed overlays reject the new shared section as an unknown field.
+        # Stock phones without the overlay have no such reader.
+        if RECEIPT.exists():
+            return (launcher_supported() and
+                    b"appTimeLimits" in installed_file(Path("/usr/local/libexec/omarch-phone-managed-ui")) and
+                    b"appTimeLimits" in installed_file(Path("/usr/share/omamobile/managed-ui/Policy.js")))
+        return True
+    except (OSError, Rejected):
         return False
 
 
@@ -355,12 +394,15 @@ def valid_hex(value, length):
 
 class ParentalControl:
     def __init__(self, storage, inventory=trusted_inventory, compatible=launcher_supported, clock=time.time,
-                 bedtime_ready=bedtime_supported):
+                 bedtime_ready=bedtime_supported, limits_ready=app_limits_supported,
+                 account=caller_account):
         self.storage = storage
         self.inventory = inventory
         self.compatible = compatible
         self.clock = clock
         self.bedtime_ready = bedtime_ready
+        self.limits_ready = limits_ready
+        self.account = account
 
     def credential(self):
         data = self.storage.read(CREDENTIAL_FILE, 0o600, 4096, missing_ok=True)
@@ -413,6 +455,61 @@ class ParentalControl:
             raise Rejected("unavailable")
         return record
 
+    def app_limits(self, request):
+        account = self.account()
+        with open_directory(app_time_limits.POLICY.parent) as fd:
+            return self.account_limits(TrustedDirectory(fd), account, request)
+
+    def account_limits(self, directory, account, request):
+        with directory.locked(app_time_limits.POLICY_LOCK):
+            document = app_time_limits.read_document(directory)
+            section = app_time_limits.section(document)
+            accounts = section["accounts"]
+            current = app_time_limits.positive(accounts.get(account, {}))
+            visible = app_time_limits.effective_visible(document, self.launcher())
+            managed = document.get("appTimeLimitsSource") == "configMap"
+            if "limits" not in request:
+                return {"account": account, "timezone": section["timezone"], "limits": current,
+                        "visible": sorted(visible) if visible is not None else None,
+                        "available": self.limits_ready(), "managedByConfigMap": managed}
+            if managed:
+                raise Rejected("app-limits-managed")
+            proposed = request["limits"]
+            if not app_time_limits.valid_limits(proposed):
+                raise Rejected("invalid-app-limit")
+            proposed = app_time_limits.positive(proposed)
+            if current != app_time_limits.positive(request["previous"]):
+                raise Rejected("app-limits-changed")
+            if proposed == current:
+                return {"ok": True}
+            changed = {app for app in proposed.keys() | current.keys() if proposed.get(app) != current.get(app)}
+            if visible is not None and not changed.issubset(visible):
+                raise Rejected("app-limits-changed")
+            if proposed:
+                if not self.limits_ready():
+                    raise Rejected("app-limits-unavailable")
+                # Preserve an uninstalled app's existing limit during an unrelated edit.
+                installed = {item["id"] for item in self.inventory()}
+                if any(app not in installed and current.get(app) != minutes for app, minutes in proposed.items()):
+                    raise Rejected("invalid-app")
+                accounts[account] = proposed
+            else:
+                accounts.pop(account, None)
+            if accounts or section["timezone"] != app_time_limits.DEFAULT_ZONE:
+                document["appTimeLimits"] = section
+            else:
+                document.pop("appTimeLimits", None)
+            app_time_limits.section(document)
+            if len(json.dumps(document, separators=(",", ":")).encode("ascii")) + 1 > app_time_limits.MAX_BYTES:
+                raise Rejected("invalid-app-limit")
+            name = app_time_limits.POLICY.name
+            try:
+                mode = os.stat(name, dir_fd=directory.fd, follow_symlinks=False).st_mode & 0o644
+            except FileNotFoundError:
+                mode = 0o644
+            directory.replace_json(name, document, mode)
+            return {"ok": True}
+
     def authenticate(self, pin, credential):
         if credential is None:
             raise Rejected("not-configured")
@@ -447,6 +544,8 @@ class ParentalControl:
             if verb == "change-pin":
                 self.set_pin(request["new_pin"])
                 return {"ok": True}
+            if verb in {"get-app-time-limits", "set-app-time-limits"}:
+                return self.app_limits(request)
             if verb == "get-bedtime":
                 return {"bedtime": self.bedtime(), "available": self.bedtime_ready()}
             if verb == "set-bedtime":

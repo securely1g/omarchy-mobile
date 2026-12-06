@@ -18,6 +18,8 @@ either a nonzero process exit or an `error` response as failure.
 | `apply` | `{"pin":…,"allowed":[…]}` | `{"ok":true}` |
 | `disable` | `{"pin":…}` | `{"ok":true}` |
 | `change-pin` | `{"pin":…,"new_pin":…}` | `{"ok":true}` |
+| `get-app-time-limits` | `{"pin":…}` | `{"account":…,"limits":{…},"timezone":…,"available":…,"visible":…,"managedByConfigMap":…}` |
+| `set-app-time-limits` | `{"pin":…,"previous":{…},"limits":{…}}` | `{"ok":true}` |
 | `get-bedtime` | `{"pin":…}` | `{"bedtime":{"version":1,"enabled":…, "start":…, "end":…, "timezone":…},"available":…}` |
 | `set-bedtime` | `{"pin":…, "enabled":…, "start":…, "end":…}` | `{"ok":true}` |
 
@@ -51,6 +53,42 @@ separate root-owned `/var/lib/omamobile-parental-control/bedtime.json` state fil
 `launcher-unavailable`, and `unavailable` are the response error codes. The
 helper reads app metadata only from trusted files under
 `/usr/share/applications`.
+
+Daily app limits live in the root-owned `/etc/omamobile/parent-ui-policy.json`.
+`get-app-time-limits` returns the active local caller's account and its mapping
+of desktop IDs to positive daily minutes. An integer zero means unlimited; the maximum is 1440 minutes per civil day. It uses the same parent PIN
+as Apply. Save the mapping returned by Get in `previous`, then pass the edited
+mapping in `limits`. Zero or omission removes a visible app's limit. The UI
+shows the effective `visible` desktop IDs (the intersection of the local and
+owner selections), or all eligible apps if `visible` is null. A hidden app's
+saved positive value stays in the mapping, dormant until it is visible. An
+edit to a now-hidden entry is rejected as stale. The write serializes
+with other shared-policy writers on `.parent-ui-policy.lock`; it preserves
+other users and sections and returns `app-limits-changed` on conflicting edits.
+The account comes from pkexec. A caller cannot supply another username. The
+Phone and Parental Control desktop entries remain available. A ConfigMap-owned
+section (`appTimeLimitsSource: "configMap"`) can be viewed locally; editing it
+returns `app-limits-managed`.
+
+For example, a local policy for the login `student` can include:
+
+```json
+{
+  "version": 1,
+  "locked": false,
+  "appTimeLimits": {
+    "version": 1,
+    "timezone": "America/Los_Angeles",
+    "accounts": {"student": {"tiktok-omarchy-preview.desktop": 30}}
+  }
+}
+```
+
+Install the matching `omamobile-parental-app-time` package for enforcement. An
+existing managed launcher overlay also needs the updated schema reader. The
+helper reports `available: false` and rejects adding limits when these are
+missing. Refresh the existing sleep watcher as part of the package upgrade;
+the next authenticated daily session also uses the new watcher.
 
 The private credential and lock files use mode 0600. The launcher reads the
 separate root-owned atomic state at

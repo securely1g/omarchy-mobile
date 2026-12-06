@@ -16,6 +16,7 @@ source = Path(__file__).resolve().parent
 files = (
     ("bin/omamobile-parental-control", "usr/libexec/omamobile-parental-control", 0o755),
     ("bin/omamobile-parental-control-admin", "usr/libexec/omamobile-parental-control-admin", 0o755),
+    ("app_time_limits.py", "usr/lib/omamobile/parental-control/app_time_limits.py", 0o644),
     ("operations.py", "usr/lib/omamobile/parental-control/operations.py", 0o644),
     (
         "polkit/org.omamobile.parental-control.policy",

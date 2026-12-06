@@ -105,6 +105,12 @@ helper validates the device, revision, schedule and any time-limited grant.
 Subsequent syncs update just `screenTime` in this file. Installing or rolling
 back the UI overlay preserves the live schedule and grants.
 
+The optional `appTimeLimits` section in this same file records daily foreground
+limits by local login and desktop ID. The [Parental Control helper](../../omamobile-parental-control-integration/README.md)
+validates the section's timezone and minute values. A controller can mark it
+with `"appTimeLimitsSource": "configMap"`; the local parental UI then shows the
+limits read-only. Overlay installation and rollback preserve both fields.
+
 The managed drawer, home page and application library also honor the
 child phone's optional launcher selection. The read-only probe and exact
 system-file launch check ship in `omamobile-omarchy` 0.1.51.10. Install the
