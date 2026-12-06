@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- SPDX-License-Identifier: MIT -->
+<!DOCTYPE policyconfig PUBLIC "-//freedesktop//DTD polkit Policy Configuration 1.0//EN"
+  "http://www.freedesktop.org/standards/PolicyKit/1/policyconfig.dtd">
+<policyconfig>
+  <action id="org.omamobile.app-time.observe">
+    <description>Observe application time on the active local phone seat</description>
+    <message>Start the active local user's application time meter</message>
+    <!-- User services may be outside logind's session scope. The no-argument program
+         independently verifies its caller is the active, local Wayland seat owner.
+         No observation, duration, clock or account is accepted from the caller. -->
+    <defaults><allow_any>yes</allow_any><allow_inactive>yes</allow_inactive><allow_active>yes</allow_active></defaults>
+    <annotate key="org.freedesktop.policykit.exec.path">/usr/libexec/omamobile-app-time-meter</annotate>
+  </action>
+</policyconfig>

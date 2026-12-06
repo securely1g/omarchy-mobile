@@ -1,0 +1,11 @@
+#!/usr/bin/python3
+# SPDX-License-Identifier: MIT
+from pathlib import Path
+import sys
+import unittest
+
+sys.dont_write_bytecode = True
+directory = Path(__file__).resolve().parent
+sys.path.insert(0, str(directory.parent))
+suite = unittest.defaultTestLoader.discover(str(directory), "test_*.py")
+raise SystemExit(not unittest.TextTestRunner(verbosity=2).run(suite).wasSuccessful())

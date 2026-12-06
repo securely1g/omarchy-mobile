@@ -1,0 +1,9 @@
+#!/usr/bin/python3 -I
+# SPDX-License-Identifier: MIT
+"""No-argument polkit entry point for the active daily user."""
+import runpy
+import sys
+
+if len(sys.argv) != 1:
+    sys.exit(2)
+runpy.run_path("/usr/lib/omamobile/parental-app-time/meter.py", run_name="__main__")

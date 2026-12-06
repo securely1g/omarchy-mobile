@@ -1,0 +1,24 @@
+# SPDX-License-Identifier: MIT
+pkgname=omamobile-parental-app-time
+pkgver=$(cat "${startdir:-.}/version")
+pkgrel=1
+pkgdesc="Account-scoped foreground application allowances for the phone session"
+arch=(any)
+url="https://github.com/securely1g/omarchy-mobile"
+license=(MIT)
+depends=(acl python polkit tzdata 'omamobile-parental-control-integration>=1.2.0' omamobile-shell)
+checkdepends=(python)
+
+check() {
+  "$startdir/test/all"
+}
+
+package() {
+  cd "$startdir"
+  install -Dm755 meter.py "$pkgdir/usr/lib/omamobile/parental-app-time/meter.py"
+  install -Dm644 observer.py "$pkgdir/usr/lib/omamobile/parental-app-time/observer.py"
+  install -Dm755 omamobile-app-time-meter "$pkgdir/usr/libexec/omamobile-app-time-meter"
+  install -Dm644 parental-app-time.conf "$pkgdir/usr/lib/systemd/user/omamobile-sleepd.service.d/parental-app-time.conf"
+  install -Dm644 org.omamobile.app-time.policy "$pkgdir/usr/share/polkit-1/actions/org.omamobile.app-time.policy"
+  install -Dm644 LICENSE "$pkgdir/usr/share/licenses/$pkgname/LICENSE"
+}
