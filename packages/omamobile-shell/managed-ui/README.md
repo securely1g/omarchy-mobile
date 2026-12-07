@@ -6,11 +6,14 @@ The regular shell package installs the ordinary Mobile plugins. A managed
 image or administrator installs the separately prepared overlay to activate
 the policy reader and checks in the shell and Mobile plugins.
 
-The patches in `ui-patches/` target Omarchy 4.5.0 with Mobile Shell 0.2.132.
+The patches in `ui-patches/` target Omarchy 4.5.0 with either the stock Mobile Shell
+0.2.132 or the LTE-enabled layout introduced in 0.2.158.8.
 They cover Mobile Home and widget hosts, Quick
 Settings, Launcher, Voice, and the shared Omarchy shell, plugin registry, app
 library, background, and notifications. The builder checks the original files
 against `ui-patches/qualified-baseline.json` before applying the patches.
+Mobile Shell 0.2.158.17 has the same original files as the 0.2.158.8 layout.
+Both use the same LTE bundle label and retain the native refresh after modem startup.
 
 From the Mobile checkout, build from a captured baseline tree containing the
 original `usr/share` paths.
@@ -106,7 +109,7 @@ Subsequent syncs update just `screenTime` in this file. Installing or rolling
 back the UI overlay preserves the live schedule and grants.
 
 To run the policy and native handler regressions against a generated bundle,
-use the package's tests from the Mobile checkout.
+use the package's tests from the Mobile checkout for each supported layout.
 
 ```sh
 OMAMOBILE_MANAGED_UI_BUNDLE=/path/to/managed-ui.json \

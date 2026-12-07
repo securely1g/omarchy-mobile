@@ -1,12 +1,19 @@
 // SPDX-License-Identifier: MIT
 import assert from 'node:assert/strict'
+import checkCellProbe from '../quicksettings-cell-probe.js'
 import test from 'node:test'
 import vm from 'node:vm'
 import tilesModel from '../../plugins/omamobile.quicksettings/TilesModel.js'
-import { source as read, loadPolicy, method } from './bundle.mjs'
+import { baseline, source as read, loadPolicy, method } from './bundle.mjs'
 
 const quickSettingsDir = 'omamobile/shell/plugins/omamobile.quicksettings/'
 const quick = read(quickSettingsDir + 'QuickSettings.qml')
+if (baseline === 'Omarchy 4.5.0 / mobile shell 0.2.158.8') {
+  test('managed LTE tile refreshes after late registration', () => {
+    checkCellProbe(quick)
+  })
+}
+
 const control = read('omamobile/managed-ui/ManagedUiPolicy.qml')
 const policy = loadPolicy(read('omamobile/managed-ui/Policy.js'))
 const list = Array.from(tilesModel.CATALOG, entry => entry.id)

@@ -395,6 +395,76 @@ Item {
     if (!probeProc.running) probeProc.running = true
   }
 
+  // The modem can finish starting after this keep-loaded panel's first probe.
+  // Watch the public status even while the panel is open, without refreshing
+  // every other tile for each change in signal strength.
+  property string cellProbeKey: ""
+  property bool cellProbePending: false
+
+  function cellStatusChanged(line) {
+    var cell
+    try { cell = JSON.parse(line) } catch (error) { return }
+    if (!cell || typeof cell.modem !== "boolean" || typeof cell.state !== "string" || typeof cell.tech !== "string") return
+    var key = JSON.stringify([cell.modem, cell.state, cell.tech, cell.data])
+    if (key === cellProbeKey) return
+    cellProbeKey = key
+    cellProbeRetry.stop()
+    // The modem can report a connected bearer before the data unit is active.
+    cellProbeRetry.remaining = cell.modem && cell.state === "connected" ? 5 : 0
+    requestCellProbe()
+  }
+
+  function requestCellProbe() {
+    cellProbePending = true
+    refreshPendingCellProbe()
+  }
+
+  function refreshPendingCellProbe() {
+    if (!cellProbePending || probeProc.running || actionProc.running || actionQueue.length > 0) return
+    cellProbePending = false
+    refreshProbe()
+  }
+
+  function scheduleCellProbeRetry() {
+    if (probed.data === "on") {
+      cellProbeRetry.remaining = 0
+      cellProbeRetry.stop()
+    } else if (cellProbeRetry.remaining > 0 && !cellProbePending && !cellProbeRetry.running) {
+      cellProbeRetry.start()
+    }
+  }
+
+  Process {
+    command: ["omamobile-cell-watch"]
+    id: cellWatch
+    running: true
+    stdout: SplitParser {
+      onRead: function(line) { root.cellStatusChanged(line) }
+    }
+    onExited: {
+      root.cellProbeKey = ""
+      cellProbeRetry.remaining = 0
+      cellProbeRetry.stop()
+      cellWatchRestart.restart()
+    }
+  }
+
+  Timer {
+    id: cellWatchRestart
+    interval: 5000
+    onTriggered: cellWatch.running = true
+  }
+
+  Timer {
+    id: cellProbeRetry
+    interval: 2000
+    property int remaining: 0
+    onTriggered: {
+      remaining -= 1
+      root.requestCellProbe()
+    }
+  }
+
   function probedOn(id, key) {
     if (optimistic[id] !== undefined) return optimistic[id]
     return probed[key] === "on"
@@ -432,10 +502,12 @@ Item {
   Process {
     id: probeProc
     command: ["sh", root.scriptPath("tile-state.sh")]
+    onRunningChanged: if (!running && root.cellProbePending) Qt.callLater(root.refreshPendingCellProbe)
     stdout: StdioCollector {
       waitForEnd: true
       onStreamFinished: {
         root.probed = TilesModel.parseProbe(text)
+        root.scheduleCellProbeRetry()
         if (root.actionQueue.length === 0 && !actionProc.running) root.optimistic = ({})
       }
     }

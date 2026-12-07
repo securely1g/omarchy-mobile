@@ -144,9 +144,10 @@ if name.replace(" ", "").isdigit():
 words = [w for w in (name, str(m.get("tech") or "").strip()) if w]
 print("data_status=" + " ".join(words))
 ' "$state"
-elif have omamobile-sit && radio=$(t omamobile-cell-watch --tile); then
+elif have omamobile-sit && radio=$(timeout 8 omamobile-cell-watch --tile 2>/dev/null); then
   # The modem daemon can restrict its runtime directory to administrators.
   # The status bar reads the public ModemManager API as the desktop user.
+  # Allow interpreter startup plus the public call's five-second timeout.
   data_enabled
   printf '%s\n' "$radio"
 else
