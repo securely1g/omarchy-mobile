@@ -1,6 +1,8 @@
 #!/usr/bin/python3 -I
 # SPDX-License-Identifier: MIT
-import runpy
+import sys
 
-operation = runpy.run_path("/usr/lib/omamobile/parental-control/operations.py")
-raise SystemExit(operation["main"](admin=True))
+sys.path.insert(0, "/usr/lib/omamobile/parental-control")
+import operations
+
+raise SystemExit(operations.main(admin=True))

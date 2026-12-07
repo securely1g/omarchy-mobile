@@ -37,10 +37,12 @@ directly.
 import json
 import os
 import re
+import runpy
 import shlex
 import subprocess
 import sys
 
+APP_TIME_METER = "/usr/lib/omamobile/parental-app-time/meter.py"
 HYPRCTL = os.environ.get("OMAMOBILE_HYPRCTL", "hyprctl")
 # The launch rule: windows of the started process open on a new empty workspace.
 RULES = '{ workspace = "empty" }'
@@ -346,6 +348,15 @@ def cmd_app(args):
     if len(args) != 1 or not app_id_arg(args[0]):
         return usage()
     app_id = app_id_arg(args[0])
+    if os.path.isfile(APP_TIME_METER):
+        try:
+            allowed = runpy.run_path(APP_TIME_METER)["can_launch"](app_id + ".desktop")
+        except (ImportError, KeyError, OSError, RuntimeError, ValueError) as error:
+            warn("daily app limit unavailable: %s" % error)
+            return 1
+        if not allowed:
+            warn("daily app allowance unavailable")
+            return 1
     if not new:
         window, _entry = window_for_app(app_id)
         if window and norm_address(window.get("address")):

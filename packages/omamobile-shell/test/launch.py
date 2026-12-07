@@ -13,6 +13,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+from unittest.mock import patch
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 TOOL = os.path.join(os.path.dirname(HERE), "bin/omamobile-launch")
@@ -457,6 +458,26 @@ def own_screen_for_a_window_already_alone_only_focuses_it():
     with Sandbox([client("0xa", "foot", workspace=2), client("0xb", "x", workspace=5)]) as s:
         assert s.run("own-screen", "0xa").returncode == 0
         assert s.actions() == [("dispatch", 'hl.dsp.focus({ window = "address:0xa" })')], s.actions()
+
+
+@test
+def exhausted_app_cannot_focus_an_existing_window_or_start_a_new_one():
+    with tempfile.NamedTemporaryFile("w", suffix=".py") as fake:
+        fake.write("def can_launch(name):\n    return name != 'video.desktop'\n")
+        fake.flush()
+        with (patch.object(mod, "APP_TIME_METER", fake.name),
+              patch.object(mod, "window_for_app", return_value=({"address": "0xab"}, {})) as lookup,
+              patch.object(mod, "focus_window", return_value=True) as focus,
+              patch.object(mod, "launch", return_value=True) as launch):
+            assert mod.cmd_app(["video"]) == 1
+            assert mod.cmd_app(["--new", "video"]) == 1
+            lookup.assert_not_called()
+            focus.assert_not_called()
+            launch.assert_not_called()
+            assert mod.cmd_app(["music"]) == 0
+            focus.assert_called_once_with("0xab")
+            assert mod.cmd_app(["--new", "music"]) == 0
+            launch.assert_called_once()
 
 
 def main():

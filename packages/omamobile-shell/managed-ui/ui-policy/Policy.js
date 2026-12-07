@@ -50,12 +50,17 @@ function parse(text) {
         || typeof value.locked !== "boolean"
         || !Object.prototype.hasOwnProperty.call(value, "locked"))
       return { valid: false, locked: true, reason: "Invalid parent UI policy" }
-    var allowedFields = ["version", "locked", "allowedDesktopIds", "omamobile.quicksettings", "screenTime"]
+    var allowedFields = ["version", "locked", "allowedDesktopIds", "omamobile.quicksettings", "screenTime", "appTimeLimits", "appTimeLimitsSource"]
     if (Object.keys(value).some(function(k) { return allowedFields.indexOf(k) < 0 }))
       return { valid: false, locked: true, reason: "Unknown parent UI policy field" }
     // The enrolled Screen Time helper validates and enforces this section.
     if (has(value, "screenTime") && !isRecord(value.screenTime))
       return { valid: false, locked: true, reason: "Invalid Screen Time section" }
+    // The app-time helper owns validation of the quota section's contents.
+    if (has(value, "appTimeLimits") && !isRecord(value.appTimeLimits))
+      return { valid: false, locked: true, reason: "Invalid application time limits" }
+    if (has(value, "appTimeLimitsSource") && (value.appTimeLimitsSource !== "configMap" || !has(value, "appTimeLimits")))
+      return { valid: false, locked: true, reason: "Invalid application limit source" }
     var result = { valid: true, locked: value.locked, reason: "" }
     if (Object.prototype.hasOwnProperty.call(value, "allowedDesktopIds")) {
       if (!validDesktopIds(value.allowedDesktopIds))

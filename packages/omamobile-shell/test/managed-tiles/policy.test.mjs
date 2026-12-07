@@ -78,3 +78,11 @@ test('malformed fields and ambiguous mobile-data declarations fail closed', () =
     for (const id of ids) assert.equal(policy.actionMode(snapshot, id, 'toggle'), 'hide')
   }
 })
+
+test('daily app limits coexist with managed UI on a centrally managed phone', () => {
+  const document = {version: 1, locked: false, appTimeLimits: {version: 1, timezone: 'UTC', accounts: {}}}
+  assert.equal(policy.parse(JSON.stringify(document)).valid, true)
+  assert.equal(policy.parse(JSON.stringify({...document, appTimeLimitsSource: 'configMap'})).valid, true)
+  assert.equal(policy.parse(JSON.stringify({...document, appTimeLimits: []})).valid, false)
+  assert.equal(policy.parse(JSON.stringify({...document, appTimeLimitsSource: 'unknown'})).valid, false)
+})

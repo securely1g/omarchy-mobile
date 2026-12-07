@@ -28,6 +28,7 @@ MAX_POLICY = 65536
 NOVEMBER_BASELINE = 'Omarchy 4.5.0 / mobile shell 0.2.132'
 SUPPORTED_BASELINES = {NOVEMBER_BASELINE}
 QUICK_SETTINGS = 'omamobile.quicksettings'
+RUNTIME_FIELDS = ('screenTime', 'appTimeLimits', 'appTimeLimitsSource')
 TILE_IDS = frozenset('wifi bluetooth mobile-data airplane hotspot dnd torch rotation-lock '
                      'location nfc battery-saver dark-theme night-light stay-awake mic screenshot '
                      'screen-record fingerprint keyboard clipboard dictation'.split())
@@ -72,9 +73,11 @@ def valid_ui_policy(policy):
     if (type(policy) is not dict or type(policy.get('version')) is not int
             or policy['version'] != 1 or type(policy.get('locked')) is not bool):
         return False
-    if policy.keys() - {'version', 'locked', 'allowedDesktopIds', QUICK_SETTINGS, 'screenTime'}:
+    if policy.keys() - {'version', 'locked', 'allowedDesktopIds', QUICK_SETTINGS, *RUNTIME_FIELDS}:
         return False
-    if 'screenTime' in policy and type(policy['screenTime']) is not dict:
+    if 'appTimeLimitsSource' in policy and (policy['appTimeLimitsSource'] != 'configMap' or 'appTimeLimits' not in policy):
+        return False
+    if any(key in policy and type(policy[key]) is not dict for key in ('screenTime', 'appTimeLimits')):
         return False
     if QUICK_SETTINGS in policy and not valid_quick_settings(policy[QUICK_SETTINGS]):
         return False
@@ -388,9 +391,12 @@ def install_locked(args):
             if target.exists():
                 require(target.is_file(), 'Managed parent policy must be a regular file')
                 live = read_ui_policy(target)
-                if 'screenTime' in live:
-                    policy['screenTime'] = live['screenTime']
-                    item = entry(item['path'], policy_bytes(policy), before, item['mode'])
+                if 'appTimeLimits' in live:
+                    policy.pop('appTimeLimitsSource', None)
+                for key in RUNTIME_FIELDS:
+                    if key in live:
+                        policy[key] = live[key]
+                item = entry(item['path'], policy_bytes(policy), before, item['mode'])
         elif before is None:
             require(not target.exists(), f'New managed file already exists: {target}')
         planned.append((item, target))
@@ -477,10 +483,12 @@ def rollback_locked():
                 saved = Path(item['backup_file'])
                 trusted(saved)
                 previous = read_ui_policy(saved)
-                previous.pop('screenTime', None)
-            if 'screenTime' in live:
-                previous['screenTime'] = live['screenTime']
-            if item['existed'] or 'screenTime' in live:
+            for key in RUNTIME_FIELDS:
+                if key in live:
+                    previous[key] = live[key]
+                else:
+                    previous.pop(key, None)
+            if item['existed'] or any(key in live for key in RUNTIME_FIELDS):
                 restored_policy = policy_bytes(previous)
     for item in reversed(record['files']):
         if Path(item['target']) == POLICY and restored_policy is not None:
