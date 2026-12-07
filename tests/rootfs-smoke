@@ -3,7 +3,8 @@
 # Smoke test of a root image from tools/build-rootfs, read through debugfs
 # (no root, no loop mount, nothing written):
 #   tests/rootfs-smoke out/omamobile-rootfs-<device>-<version>-aarch64.img.zst   (or a raw .img)
-#   tests/rootfs-smoke rootfs.img omamobile-rootfs-<...>.MANIFEST   (a raw image, with the MANIFEST beside its .zst)
+#   tests/rootfs-smoke rootfs.img omamobile-rootfs-<...>.MANIFEST [PARENT_SSH_PRESET]
+# A separate expected preset, when supplied, is compared byte for byte.
 # Checks the label, that there is no account but a locked root, the keyrings,
 # the [omamobile] repository and its place in pacman.conf, the first-boot
 # unit, that the first boot has nothing to ask (systemd-firstboot masked, a
@@ -14,7 +15,7 @@
 set -euo pipefail
 # debugfs and friends live in /sbin on Debian-like hosts
 export PATH=$PATH:/usr/sbin:/sbin
-img=${1:?usage: tests/rootfs-smoke IMAGE[.zst] [MANIFEST]}
+img=${1:?usage: tests/rootfs-smoke IMAGE[.zst] [MANIFEST] [PARENT_SSH_PRESET]}
 fail() { printf 'not ok - %s\n' "$1" >&2; exit 1; }
 pass() { printf 'ok - %s\n' "$1"; }
 # Scratch space beside the image: it holds a full decompressed copy
@@ -34,6 +35,16 @@ fi
 d() { debugfs -R "$1" "$img" 2>/dev/null; }
 cat_() { d "cat $1"; }
 exists() { d "stat $1" | grep -c '^Inode:' >/dev/null; }
+
+if [[ -n ${3:-} ]]; then
+  preset=/etc/omamobile/parent-ssh.pub
+  preset_stat=$(d "stat $preset")
+  grep -Eq 'Type: regular[[:space:]]+Mode:[[:space:]]+0644([[:space:]]|$)' <<<"$preset_stat" &&
+    grep -Eq 'User:[[:space:]]+0[[:space:]]+Group:[[:space:]]+0([[:space:]]|$)' <<<"$preset_stat" ||
+    fail "parent SSH preset is a root-owned regular file with mode 0644"
+  cat_ "$preset" | cmp -s - "$3" || fail "parent SSH preset matches the verified input bytes"
+  pass "inert parent SSH preset, exact bytes and root ownership"
+fi
 
 [[ $(dumpe2fs -h "$img" 2>/dev/null | sed -n 's/^Filesystem volume name: *//p') == omamobile-root ]] || fail "label omamobile-root"
 pass "ext4, label omamobile-root"

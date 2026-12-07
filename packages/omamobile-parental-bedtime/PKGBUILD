@@ -1,0 +1,25 @@
+# SPDX-License-Identifier: MIT
+pkgname=omamobile-parental-bedtime
+pkgver=$(cat "${startdir:-.}/version")
+pkgrel=2
+pkgdesc="Local parental bedtime checks for the qualified Omarchy phone lock"
+arch=(any)
+url="https://github.com/securely1g/omarchy-mobile"
+license=(MIT)
+depends=(python tzdata 'omarchy=4.5.0-3' 'omamobile-shell>=0.2.158.12'
+         'omamobile-parental-control-integration>=1')
+checkdepends=(python)
+
+check() {
+  "$startdir/test/all"
+}
+
+package() {
+  cd "$startdir"
+  printf '%s  %s\n' "$(cat overlay.sha256)" prebuilt/overlay.json | sha256sum --check --status
+  install -Dm644 prebuilt/overlay.json "$pkgdir/usr/lib/omamobile-parental-bedtime/overlay.json"
+  install -Dm644 reader.py "$pkgdir/usr/lib/omamobile-parental-bedtime/reader.py"
+  install -Dm644 guard.py "$pkgdir/usr/lib/omamobile-parental-bedtime/guard.py"
+  install -Dm644 bedtime-update.hook "$pkgdir/usr/share/libalpm/hooks/01-parental-bedtime.hook"
+  install -Dm644 LICENSE "$pkgdir/usr/share/licenses/$pkgname/LICENSE"
+}

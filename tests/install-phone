@@ -82,6 +82,11 @@ ssh-keygen -q -t ed25519 -N '' -C test -f "$t/home/.ssh/id_ed25519" 2>/dev/null 
 mkdir -p "$t/bin"
 cat > "$t/bin/fastboot" <<'EOF'
 #!/bin/bash
+# Private-PIN test cases reserve fd 8. No external phone tool should inherit it.
+if [[ ${FD_PIN_ANSWERS:-} == 1 && -e /proc/$$/fd/8 ]]; then
+  echo "fastboot inherited the initial PIN descriptor" >&2
+  exit 99
+fi
 echo "$*" >> "$T/fastboot.log"
 if [[ -f $T/state ]]; then
   . "$T/state"
@@ -180,7 +185,9 @@ EOF
 answers() {
   # user name(s), password twice, host, time zone, name, email, Wi-Fi, key, confirmation
   # FIRST, when set: a line piped ahead of the answers (the slot check must not take it)
-  printf '%s\n' ${FIRST+"$FIRST"} "${USERS:-alice}" 1234 1234 "" UTC "Alice Example" "" "${SSID:-Home Net}" "${PSK:-correct horse}" "" "${CONFIRM:-testdev}"
+  local credential=(1234 1234)
+  [[ -z ${FD_PIN_ANSWERS:-} ]] || credential=()
+  printf '%s\n' ${FIRST+"$FIRST"} "${USERS:-alice}" "${credential[@]}" "" UTC "Alice Example" "" "${SSID:-Home Net}" "${PSK:-correct horse}" "" "${CONFIRM:-testdev}"
 }
 install() {
   : > "$t/fastboot.log"
@@ -226,6 +233,51 @@ expected="    would run: fastboot -s FAKE123 flash boot_b $t/images/boot.img
 grep -qF 'correct horse' "$t/out" && fail "the Wi-Fi password is never printed"
 [[ -z $(ls "$t/work") ]] || fail "the image copy (with the password hash) is removed"
 pass "dry run: exactly the allowed commands printed, only getvar sent"
+
+# Synthetic records. fd 8 carries only the credential; standard input still
+# answers all other prompts, including the unchanged device confirmation.
+FD_PIN_ANSWERS=1 install --dry-run --initial-user-pin-fd 8 8< <(printf '782064') ||
+  { cat "$t/out"; fail "a dry run accepts a six-digit record ending at EOF"; }
+[[ -z $(flashing_calls) ]] || fail "a PIN descriptor dry run flashes nothing"
+grep -q '782064' "$t/out" && fail "a PIN descriptor must not be logged"
+
+for invalid in '' '12345' '1234567890123' '12x456' '123456\n7' '123456\0' '123456\n\n' '123456\r\n'; do
+  if FD_PIN_ANSWERS=1 install --dry-run --initial-user-pin-fd 8 8< <(printf '%b' "$invalid"); then
+    fail "a malformed initial PIN was accepted"
+  fi
+  [[ ! -s $t/fastboot.log ]] || fail "an invalid initial PIN contacted a phone"
+done
+for invalid in 0 1 2 -3 '3x' ''; do
+  if FD_PIN_ANSWERS=1 install --dry-run --initial-user-pin-fd "$invalid"; then
+    fail "an invalid descriptor number was accepted"
+  fi
+done
+if install --prepared-image unused --initial-user-pin-fd 8 8< <(printf '782064'); then
+  fail "a prepared image must not accept an initial PIN"
+fi
+[[ ! -s $t/fastboot.log ]] || fail "a conflicting prepared install contacted a phone"
+if install --guided --initial-user-pin-fd 8 8< <(printf '782064'); then
+  fail "the guided installer must not accept an initial PIN descriptor"
+fi
+
+FD_PIN_ANSWERS=1 install --initial-user-pin-fd 8 8< <(printf '782064197320\n') ||
+  { cat "$t/out"; fail "ordinary install accepts a twelve-digit record and LF"; }
+fd_image=$t/userdata.flashed
+if [[ $(head -c4 "$fd_image" | od -An -tx1 | tr -d ' ') == 3aff26ed ]]; then
+  simg2img "$fd_image" "$t/fd-install.img"; fd_image=$t/fd-install.img
+fi
+fd_conf=$(debugfs -R 'cat /etc/omamobile/firstboot.conf' "$fd_image" 2>/dev/null)
+grep -qx 'CREDENTIAL=pin' <<<"$fd_conf" || fail "first boot identifies the supplied PIN"
+grep -qx 'USERNAME=alice' <<<"$fd_conf" || fail "the installer still prompts for the daily user"
+fd_hash=$(sed -n 's/^PASSWORD_HASH=//p' <<<"$fd_conf")
+IFS='$' read -r _ algorithm salt _ <<<"$fd_hash"
+[[ $algorithm == 6 && -n $salt ]] || fail "first boot gets a SHA512-crypt hash"
+[[ $(printf '782064197320\n' | openssl passwd -6 -salt "$salt" -stdin) == "$fd_hash" ]] ||
+  fail "first boot must receive the hash of the exact daily-user PIN"
+grep -q '782064197320' "$t/out" && fail "the supplied PIN appeared in the installer log"
+grep -q '782064197320' <<<"$fd_conf" && fail "the supplied PIN appeared in the image answers"
+pass "private PIN input preserves ordinary first boot, independent prompts, dry runs and PIN hashing"
+
 
 # An adjacent image for another device must not change the default selection.
 other=$R/out/omamobile-rootfs-zother-2099.01.01-aarch64.img.zst
@@ -974,6 +1026,15 @@ grep -q "would run: fastboot -s FAKE123 flash boot_b $BD/images/boot.img" "$t/ou
 tinstall --verify-only --unsigned || { cat "$t/out"; fail "--verify-only passes a good bundle"; }
 [[ ! -s $t/fastboot.log ]] || fail "--verify-only never runs fastboot"
 grep -q 'the phone was not contacted' "$t/out" || fail "--verify-only says the phone was not contacted"
+exec 8< <(printf 'unread verification sentinel\n')
+tinstall --verify-only --unsigned --initial-user-pin-fd 8 ||
+  { cat "$t/out"; fail "--verify-only accepts a PIN descriptor without parsing its contents"; }
+IFS= read -r leftover <&8 || fail "--verify-only consumed the private descriptor"
+exec 8<&-
+[[ $leftover == 'unread verification sentinel' && ! -s $t/fastboot.log ]] ||
+  fail "--verify-only consumed private input or contacted a phone"
+pass "bundle verification neither reads private credentials nor contacts the phone"
+
 cp "$BD/device.conf" "$t/bd-device.conf"
 cp "$BD/images/boot.img" "$t/bd-boot.img"
 printf 'AVB_FOOTERS="boot:0x4000000"\n' >> "$BD/device.conf"

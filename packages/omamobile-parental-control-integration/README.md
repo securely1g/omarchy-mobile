@@ -1,9 +1,9 @@
 <!-- SPDX-License-Identifier: MIT -->
 # Omamobile Parental Control integration
 
-This package provides the privileged local app filter for the HomeNet Parental
-Control application. The helper is a one-shot process. It starts with the
-filter off and does not change Screen Time, sign-in or enrollment.
+This package provides the privileged app filter and local bedtime policy for
+the HomeNet Parental Control application. The helper is a one-shot process.
+Both controls start off. Bedtime enforcement requires a qualified lock overlay.
 
 The application invokes `/usr/bin/pkexec /usr/libexec/omamobile-parental-control
 VERB`. The action is available to an active local session. The helper requires
@@ -18,6 +18,8 @@ either a nonzero process exit or an `error` response as failure.
 | `apply` | `{"pin":…,"allowed":[…]}` | `{"ok":true}` |
 | `disable` | `{"pin":…}` | `{"ok":true}` |
 | `change-pin` | `{"pin":…,"new_pin":…}` | `{"ok":true}` |
+| `get-bedtime` | `{"pin":…}` | `{"bedtime":{"version":1,"enabled":…, "start":…, "end":…, "timezone":…},"available":…}` |
+| `set-bedtime` | `{"pin":…, "enabled":…, "start":…, "end":…}` | `{"ok":true}` |
 
 An installed app is returned as `{"id":…,"name":…,"icon":…,"suggested":…}`.
 The `allowed` list contains up to 256 unique IDs from trusted graphical desktop
@@ -35,6 +37,14 @@ a salted scrypt verifier with persistent attempt limits. The fifth incorrect
 attempt starts a 30-second delay. Further failed attempts after the delay
 increase the delay up to one hour. A successful verification or administrator
 recovery clears the attempt count.
+
+The separate root-only `initialize` verb accepts the same request and returns
+`{"ok":true,"created":…}`. It is available through the administrator helper in
+an authenticated root maintenance session. It preserves an existing credential.
+
+Bedtime defaults to `22:30`–`06:00` in `America/Los_Angeles` and is disabled
+until enabled. `set-bedtime` uses two distinct `HH:MM` times. Bedtime has a
+separate root-owned `/var/lib/omamobile-parental-control/bedtime.json` state file.
 
 `invalid-pin`, `rate-limited`, `not-configured`, `invalid-request`,
 `invalid-app`, `not-authorized`, `inventory-unavailable`,

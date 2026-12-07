@@ -13,6 +13,7 @@ import re
 import secrets
 import select
 import stat
+import subprocess
 import sys
 import time
 
@@ -21,6 +22,13 @@ STATE_DIR = Path("/var/lib/omamobile-parental-control")
 APPLICATIONS_DIR = Path("/usr/share/applications")
 MANAGER_ID = "org.homenet.ParentalControl.desktop"
 POLICY_FILE = "launcher.json"
+BEDTIME_FILE = "bedtime.json"
+BEDTIME_INSTALLER = Path("/usr/lib/omamobile-parental-bedtime/guard.py")
+BEDTIME_DEFAULT = {
+    "version": 1, "enabled": False, "start": "22:30", "end": "06:00",
+    "timezone": "America/Los_Angeles",
+}
+TIME = re.compile(r"(?:[01][0-9]|2[0-3]):[0-5][0-9]")
 CREDENTIAL_FILE = "credential.json"
 LOCK_FILE = ".lock"
 RECEIPT = Path("/etc/omamobile/parent-ui-install.json")
@@ -68,7 +76,11 @@ ARGS = {
     "disable": {"pin"},
     "change-pin": {"pin", "new_pin"},
     "set-up": {"new_pin"},
+    "initialize": {"new_pin"},
+    "get-bedtime": {"pin"},
+    "set-bedtime": {"pin", "enabled", "start", "end"},
 }
+ADMIN_VERBS = {"set-up", "initialize"}
 
 
 class Rejected(Exception):
@@ -99,6 +111,15 @@ def id_list(value):
     )
 
 
+def valid_bedtime(value):
+    return (
+        type(value.get("enabled")) is bool
+        and all(type(value.get(field)) is str and TIME.fullmatch(value[field])
+                for field in ("start", "end"))
+        and value["start"] != value["end"]
+    )
+
+
 def request_from_bytes(verb, data):
     try:
         if len(data) > MAX_REQUEST:
@@ -114,6 +135,8 @@ def request_from_bytes(verb, data):
             raise Rejected("invalid-request")
     if "allowed" in request and not id_list(request["allowed"]):
         raise Rejected("invalid-request")
+    if verb == "set-bedtime" and not valid_bedtime(request):
+        raise Rejected("invalid-bedtime")
     return request
 
 
@@ -251,6 +274,19 @@ def launcher_supported(read_file=installed_file):
         return False
 
 
+def bedtime_supported():
+    try:
+        installed_file(BEDTIME_INSTALLER)
+        result = subprocess.run(
+            ["/usr/bin/python3", "-I", str(BEDTIME_INSTALLER), "status"],
+            capture_output=True, check=True, timeout=5,
+        )
+        status = parse_json(result.stdout)
+        return type(status) is dict and status.get("installed") is True and status.get("compatible") is True
+    except (OSError, Rejected, ValueError, subprocess.SubprocessError):
+        return False
+
+
 def graphical_app(data, desktop_id):
     parser = configparser.ConfigParser(interpolation=None, default_section=None)
     parser.optionxform = str
@@ -318,11 +354,13 @@ def valid_hex(value, length):
 
 
 class ParentalControl:
-    def __init__(self, storage, inventory=trusted_inventory, compatible=launcher_supported, clock=time.time):
+    def __init__(self, storage, inventory=trusted_inventory, compatible=launcher_supported, clock=time.time,
+                 bedtime_ready=bedtime_supported):
         self.storage = storage
         self.inventory = inventory
         self.compatible = compatible
         self.clock = clock
+        self.bedtime_ready = bedtime_ready
 
     def credential(self):
         data = self.storage.read(CREDENTIAL_FILE, 0o600, 4096, missing_ok=True)
@@ -363,6 +401,18 @@ class ParentalControl:
     def set_pin(self, pin):
         self.storage.replace_json(CREDENTIAL_FILE, new_credential(pin), 0o600)
 
+    def bedtime(self):
+        data = self.storage.read(BEDTIME_FILE, 0o644, 4096, missing_ok=True)
+        if data is None:
+            return BEDTIME_DEFAULT.copy()
+        record = parse_json(data)
+        if (type(record) is not dict or record.keys() != BEDTIME_DEFAULT.keys()
+                or type(record["version"]) is not int or record["version"] != 1
+                or record["timezone"] != BEDTIME_DEFAULT["timezone"]
+                or not valid_bedtime(record)):
+            raise Rejected("unavailable")
+        return record
+
     def authenticate(self, pin, credential):
         if credential is None:
             raise Rejected("not-configured")
@@ -383,17 +433,29 @@ class ParentalControl:
 
     def run(self, verb, request):
         with self.storage.locked():
-            if verb == "set-up":
-                # The distinct administrator entry can recover a corrupt or lost PIN.
-                self.storage.read(CREDENTIAL_FILE, 0o600, 4096, missing_ok=True)
+            if verb in ADMIN_VERBS:
+                # Initial provisioning never overwrites an existing credential.
+                previous = self.storage.read(CREDENTIAL_FILE, 0o600, 4096, missing_ok=True)
+                if verb == "initialize" and previous is not None:
+                    return {"ok": True, "created": False}
                 self.set_pin(request["new_pin"])
-                return {"ok": True}
+                return {"ok": True, "created": True} if verb == "initialize" else {"ok": True}
             credential = self.credential()
             if verb == "status":
                 return {"initialized": credential is not None}
             self.authenticate(request["pin"], credential)
             if verb == "change-pin":
                 self.set_pin(request["new_pin"])
+                return {"ok": True}
+            if verb == "get-bedtime":
+                return {"bedtime": self.bedtime(), "available": self.bedtime_ready()}
+            if verb == "set-bedtime":
+                if not valid_bedtime(request):
+                    raise Rejected("invalid-bedtime")
+                if request["enabled"] and not self.bedtime_ready():
+                    raise Rejected("bedtime-unavailable")
+                record = BEDTIME_DEFAULT | {key: request[key] for key in ("enabled", "start", "end")}
+                self.storage.replace_json(BEDTIME_FILE, record, 0o644)
                 return {"ok": True}
             state = self.launcher()
             if verb == "unlock":
@@ -420,7 +482,7 @@ def main(admin=False):
         if os.geteuid() != 0:
             raise Rejected("not-authorized")
         args = sys.argv[1:]
-        if len(args) != 1 or args[0] not in ARGS or admin != (args[0] == "set-up"):
+        if len(args) != 1 or args[0] not in ARGS or admin != (args[0] in ADMIN_VERBS):
             raise Rejected("invalid-request")
         verb = args[0]
         request = request_from_bytes(verb, read_stdin(sys.stdin.fileno()))

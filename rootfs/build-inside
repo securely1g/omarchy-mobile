@@ -5,6 +5,7 @@
 #   /src      this repository (read-only): rootfs/
 #   /repo     out/repo (read-only): the signed [omamobile] repository
 #   /modules  the kernel modules tarball (read-only)
+#   /parent-ssh-preset  optional public-key preset bytes (read-only)
 #   /target   an empty volume: the root file system is assembled here
 #   /out      where the raw image and the MANIFEST go
 # Environment: VERSION, DEVICE, DEVICE_PACKAGE, ROOTFS_PACKAGES and
@@ -13,7 +14,8 @@
 # in and the package's modules replace the tarball), KERNEL_RELEASE, MODULES_SHA256,
 # GIT_COMMIT, ALARM_SHA256, OMARCHY_CHANNEL, CHANNEL ([omamobile]: stable,
 # development or local), INSTALL_LINK (1: an image for the install link,
-# with its marker; tools/build-rootfs --install-link).
+# with its marker; tools/build-rootfs --install-link), PARENT_SSH_PRESET
+# (1: copy the supplied public key as inert application data).
 set -euo pipefail
 
 T=/target
@@ -265,6 +267,13 @@ elif [[ -e $T/etc/omamobile/install-link ]]; then
   die "/etc/omamobile/install-link is in an image not built for the link (tools/build-rootfs --install-link)"
 else
   echo "    none (the package, if installed, does nothing without the marker)"
+fi
+
+if [[ ${PARENT_SSH_PRESET:-0} == 1 ]]; then
+  preset="$T/etc/omamobile/parent-ssh.pub"
+  [[ -f /parent-ssh-preset && ! -e $preset && ! -L $preset ]] ||
+    die "could not stage the parent SSH preset in the clean target"
+  install -D -m644 -o 0 -g 0 /parent-ssh-preset "$preset"
 fi
 
 say "MANIFEST"

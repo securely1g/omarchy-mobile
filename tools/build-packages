@@ -73,7 +73,7 @@ source tools/lib/alarm.sh
 
 SLOW=(mesa hyprland libcamera)
 # Packed from a staged kernel build: built only when named (see above)
-NAMED_ONLY=(linux-omamobile)
+NAMED_ONLY=(linux-omamobile omamobile-parental-bedtime)
 repo=out/repo/aarch64
 # Exit 3 means exactly "built and signed everything but the skipped device
 # packages", which <repo>/../.skipped then lists: any other exit with 3 (a
@@ -362,10 +362,9 @@ done
 skipped=() kept=() warned=()
 for d in "${build[@]}"; do
   name=$(basename "$d")
-  # Only the kernel package packs a staged build; a named-only package
-  # without a stage script compiles its own
+  # Verify each named-only package with staged release inputs before building.
   if [[ " ${NAMED_ONLY[*]} " == *" $name "* && -x $d/stage ]]; then
-    "$d/stage" --verify "$d/prebuilt" || alarm_die "$name: the staged kernel is not a published release; nothing built"
+    "$d/stage" --verify "$d/prebuilt" || alarm_die "$name: staged release input verification failed; nothing built"
   fi
   if grep -c 'OMAMOBILE_BOOT_FILES' "$d/install" >/dev/null 2>&1 && ! tools/stage-boot-files --check "$d/boot-files"; then
     echo "SKIPPED: $name $(pkg_version "$d"): its boot files are missing or stale (DEVICE=<codename> KERNEL_OUT=<build> tools/stage-boot-files); building the rest" >&2

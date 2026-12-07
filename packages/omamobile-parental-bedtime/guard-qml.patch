@@ -1,0 +1,88 @@
+--- a/ScreenTimeGuard.qml
++++ b/ScreenTimeGuard.qml
+@@ -35,7 +35,7 @@
+     return Decision.fresh(configured, blocked, evaluatedAt, validUntil, Date.now())
+   }
+
+-  function invalidate(text) {
++  function invalidate(text, deferLock) {
+     generation += 1
+     pendingUnlock = -1
+     configured = false
+@@ -46,7 +46,7 @@
+     nextRefresh = Date.now() + 5000
+     message = text || "Bedtime policy unavailable. Ask your parent for help."
+     credentialsInvalidated()
+-    decisionApplied(true)
++    if (!deferLock) decisionApplied(true)
+   }
+
+   function refresh() {
+@@ -119,9 +119,7 @@
+       Qt.callLater(refresh)
+       return
+     }
+-    enrollment.reload()
+-    var enrollmentText = enrollment.text()
+-    var expectedDevice = enrollment.loaded ? Decision.enrolledDevice(enrollmentText) : ""
++    var expectedDevice = "local-bedtime"
+     var decision = Decision.parse(String(text || ""), code, startedAt, Date.now(), expectedDevice)
+     if (!decision) {
+       // A whole-second boundary can overtake a healthy check. It grants
+@@ -150,8 +148,10 @@
+       evaluatedAt = decision.evaluatedMs
+       validUntil = decision.validUntilMs
+       refreshAfter = decision.refreshAfterMs
+-      nextRefresh = refreshAfter
+-      message = blocked ? "Bedtime. Your parent can allow more time." : ""
++      // Probe for activation even when the policy file did not exist at startup.
++      // This polling time grants no unlock permission and is not a schedule boundary.
++      nextRefresh = decision.reason === "disabled" ? Math.min(refreshAfter, Date.now() + 5000) : refreshAfter
++      message = blocked ? "Bedtime is on." : ""
+       var token = checkingUnlock
+       var authorize = token >= 0 && pendingUnlock === token
+         && checkingGeneration === generation && allowedNow()
+@@ -209,13 +209,6 @@
+   }
+
+   FileView {
+-    id: enrollment
+-    path: "/etc/omamobile/parent-screen-enrollment.json"
+-    preload: false
+-    blockAllReads: true
+-    printErrors: false
+-  }
+-  FileView {
+     id: bootUptime
+     path: "/proc/uptime"
+     preload: false
+@@ -232,7 +225,7 @@
+
+   Process {
+     id: policyCheck
+-    command: ["/usr/local/libexec/omarch-phone-screen-time", "status-stream"]
++    command: ["/usr/bin/python3", "-I", "/usr/lib/omamobile-parental-bedtime/reader.py", "status-stream"]
+     stdinEnabled: true
+     clearEnvironment: true
+     environment: ({ "PATH": "/usr/bin:/bin", "LANG": "C.UTF-8" })
+@@ -263,16 +256,12 @@
+   }
+
+   FileView {
+-    path: "/etc/omamobile/parent-ui-policy.json"
++    path: "/var/lib/omamobile-parental-control/bedtime.json"
+     watchChanges: true
+     printErrors: false
+-    onFileChanged: { root.invalidate("Checking bedtime policy…"); reload(); root.refresh() }
+-  }
+-  FileView {
+-    path: "/etc/omamobile/parent-screen-enrollment.json"
+-    watchChanges: true
+-    printErrors: false
+-    onFileChanged: { root.invalidate("Checking bedtime policy…"); reload(); root.refresh() }
++    // Cancel in-flight unlocks on write. An allowed daytime edit keeps the
++    // active session open; a denial or reader failure locks it.
++    onFileChanged: { root.invalidate("Checking bedtime policy…", true); reload(); root.refresh() }
+   }
+   Component.onCompleted: { clocksContinuous(); refresh() }
+ }
