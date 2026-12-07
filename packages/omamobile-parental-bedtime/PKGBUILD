@@ -1,12 +1,12 @@
 # SPDX-License-Identifier: MIT
 pkgname=omamobile-parental-bedtime
 pkgver=$(cat "${startdir:-.}/version")
-pkgrel=1
+pkgrel=2
 pkgdesc="Local parental bedtime checks for the qualified Omarchy phone lock"
 arch=(any)
 url="https://github.com/securely1g/omarchy-mobile"
 license=(MIT)
-depends=(python tzdata 'omarchy=4.5.0-3' 'omamobile-shell>=0.2.158.13'
+depends=(python tzdata 'omarchy=4.5.0-3' 'omamobile-shell>=0.2.158.12'
          'omamobile-parental-control-integration>=1')
 checkdepends=(python)
 

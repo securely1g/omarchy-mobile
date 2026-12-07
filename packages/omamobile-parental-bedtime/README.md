@@ -6,6 +6,8 @@ The local parent app owns `/var/lib/omamobile-parental-control/bedtime.json`. It
 
 ## Build the package
 
+Use Omamobile Shell 0.2.158.12 or later. The installer verifies the qualified lock and PAM file hashes before activating the overlay.
+
 Start with a qualified ordinary ARM image and an isolated checkout. From the checkout root, stage the eight QML and PAM files in the ignored `prebuilt` directory and test the result.
 
 ```sh
