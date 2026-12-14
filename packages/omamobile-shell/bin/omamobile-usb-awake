@@ -1,12 +1,13 @@
 #!/bin/bash
 # SPDX-License-Identifier: MIT
-# Absence of the administrator's override preserves the default on upgrades.
+# Only an explicit opt-in keeps a USB data connection awake. Older releases
+# recorded "off" with a .disabled file and left no marker for "on".
 set -eu
 dir=/etc/omamobile
-disabled=$dir/usb-keep-awake.disabled
+enabled=$dir/usb-keep-awake.enabled
 
 if [[ $# == 1 && $1 == get ]]; then
-  if [[ -e $disabled ]]; then echo off; else echo on; fi
+  if [[ -e $enabled ]]; then echo on; else echo off; fi
   exit 0
 fi
 if [[ $# != 2 || $1 != set || ( $2 != on && $2 != off ) ]]; then
@@ -18,10 +19,11 @@ if (( EUID != 0 )); then
   exit 1
 fi
 case $2 in
-  on) rm -f -- "$disabled" ;;
-  off)
+  on)
     umask 022
     mkdir -p -- "$dir"
-    touch -- "$disabled"
+    rm -f -- "$dir/usb-keep-awake.disabled"
+    touch -- "$enabled"
     ;;
+  off) rm -f -- "$enabled" ;;
 esac
