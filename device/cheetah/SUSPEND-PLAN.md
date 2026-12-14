@@ -360,11 +360,11 @@ the lock screen) only delay sleep and don't count.
 
 | What | How | Where |
 | --- | --- | --- |
-| The toggle | sleep only with `omarchy-toggle omamobile-sleep on` (off by default; the first release ships it off) | `omamobile-sleepd` |
+| The toggle | Setup enables auto-sleep once on verified devices, including cheetah. The user can turn it off with `omarchy-toggle omamobile-sleep off`. | `omamobile-sleepd` |
 | Screen on, or the lock not `secure` | never sleeps; only a positive "off" (bl_power != 0 or every monitor DPMS off) counts | `omamobile-sleepd` |
 | Stay awake | Omarchy's idle indicator (`omarchy-toggle-idle stay-awake`, the quick-settings tile) also keeps the phone out of sleep, screen off or not: the user's "Keep awake" for a download or a long task | `omamobile-sleepd` |
-| An SSH session | any established connection to port 22 (`ss`); if `ss` can't answer, it refuses. We work over USB SSH, and the link drops in sleep | `omamobile-sleepd` |
-| USB data | On the Pixel 7 Pro, physical charger presence, a configured or suspended `g1` USB gadget, and `usb0` carrier must all be present. The watcher checks again after preparing the lock screen and before asking logind to suspend. The USB safeguard is on by default. With it off, a charger attached, or the cable unplugged, the usual sleep checks apply. An administrator can change the preference with `sudo omamobile-usb-awake set off` or `set on`. | `omamobile-sleepd` 0.2.161 |
+| An SSH session | An established connection to the phone on port 22 keeps it awake. The watcher checks with `ss` before preparing the lock and again just before suspend. If either check fails, the phone stays awake. After logout, the next check can allow sleep with the cable still connected. | `omamobile-sleepd` |
+| USB data | The Pixel 7 Pro follows normal sleep rules by default. An administrator can opt in with `sudo omamobile-usb-awake set on` and return to the default with `set off`. When enabled, the watcher checks for physical charger presence, a configured or suspended `g1` gadget, and `usb0` carrier before and after lock preparation. A charger alone allows sleep. | `omamobile-sleepd` |
 | Media playing | a PipeWire sink in state `RUNNING` (`pactl list short sinks`; idle sinks read IDLE or SUSPENDED). Checked by the watcher itself rather than an inhibitor in `omamobile-audio` | `omamobile-sleepd` |
 | A call ringing or in progress | a block inhibitor ("Omamobile calls") while omatel's agent lists any call, held by the call card's watcher (not the bar's `--observe` copy) | `omamobile-call-watch` |
 | A GNSS session | the stack's unit runs under `systemd-inhibit --what=sleep --mode=block` ("Omamobile GNSS"); it ends with the stack, a minute after the last client | omamobile-gnss 0.2.2 |

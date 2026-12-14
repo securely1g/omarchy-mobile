@@ -111,7 +111,7 @@ ShellRoot {
                         Layout.fillWidth: true
                     }
                     Label {
-                        text: qsTr("When on, USB data keeps the phone awake. Unplugging or using a charger restores normal sleep. The display can still turn off and lock.")
+                        text: qsTr("By default, the phone can sleep while connected to a computer. Turn this on to keep it awake for USB data transfers. An active SSH session keeps it awake either way.")
                         font.pixelSize: 16
                         wrapMode: Text.Wrap
                         Layout.fillWidth: true

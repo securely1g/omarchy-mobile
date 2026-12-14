@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: MIT
 # omamobile-sleepd: put the phone to sleep (s2idle) when the screen is off and
 # the phone is locked, as Android does (device/cheetah/SUSPEND-PLAN.md 6.1,
-# 6.2). Off until the user turns it on:
+# 6.2). Device setup enables it on supported phones. To turn it on by hand:
 #
 #   omarchy-toggle omamobile-sleep on      (off: omarchy-toggle omamobile-sleep off)
 #
@@ -28,7 +28,7 @@
 #   - the toggle is off, the screen is on, or the lock isn't secure;
 #   - Omarchy's "Stay awake" is on (the quick-settings tile);
 #   - an SSH session is open (the USB link drops while the phone sleeps);
-#   - a USB data connection is active on the Pixel 7 Pro and its keep-awake setting is on;
+#   - USB data is active on the Pixel 7 Pro and the administrator opted in to keep-awake;
 #   - something holds a logind sleep inhibitor in block mode (a call, GNSS,
 #     systemd-inhibit --what=sleep);
 #   - a PipeWire sink is RUNNING (media playing).
@@ -121,9 +121,10 @@ usb_data_connected() {
 } 2>/dev/null
 
 # Read the current preference after confirming a data link, including the
-# final check before suspend. Preserve the default if the helper is missing.
+# final check before suspend. Only an explicit "on" blocks sleep.
 usb_keeps_awake() {
-  usb_data_connected && [[ $(omamobile-usb-awake get 2>/dev/null) != off ]]
+  local setting
+  usb_data_connected && setting=$(omamobile-usb-awake get 2>/dev/null) && [[ $setting == on ]]
 }
 
 # Who holds a logind sleep inhibitor in block mode (delay-mode ones, such as
@@ -177,6 +178,12 @@ request() {
   timeout 3 omarchy-shell lock dark >/dev/null 2>&1
   if usb_keeps_awake; then
     log "not sleeping: USB data is connected"
+    return 0
+  fi
+  # SSH can connect while the shell prepares the lock. Check last, even
+  # when the cable itself is allowed to sleep.
+  if ssh_open; then
+    log "not sleeping: an SSH session is open"
     return 0
   fi
   log "sleeping ($1)"

@@ -13,7 +13,8 @@ F=$t/bin; mkdir -p "$F" "$t/sys/power/suspend_stats" "$t/sys/class/backlight/pan
 mkdir -p "$t/etc"
 sed "s@^dir=/etc/omamobile@dir='$t/etc'@" "$here/bin/omamobile-usb-awake" >"$F/omamobile-usb-awake"
 chmod +x "$F/omamobile-usb-awake"
-disabled=$t/etc/usb-keep-awake.disabled
+enabled=$t/etc/usb-keep-awake.enabled
+legacy_disabled=$t/etc/usb-keep-awake.disabled
 usb_power=$t/sys/class/power_supply/max77759-charger/present
 usb_function=$t/sys/class/udc/11210000.usb/function
 usb_state=$t/sys/class/udc/11210000.usb/state
@@ -37,7 +38,10 @@ if [[ -f $T/off_at ]] && (( $(cat "$T/clock") >= $(cat "$T/off_at") )); then rm 
 if [[ -f $T/lit_at ]] && (( $(cat "$T/clock") >= $(cat "$T/lit_at") )); then rm -f "$T/lit_at"; echo 0 >"$T/sys/class/backlight/panel/bl_power"; echo true >"$T/dpms"; fi
 if [[ -f $T/release_at ]] && (( $(cat "$T/clock") >= $(cat "$T/release_at") )); then rm -f "$T/release_at"; : >"$T/inhibitors"; fi
 if [[ -f $T/disable_at ]] && (( $(cat "$T/clock") >= $(cat "$T/disable_at") )); then
-  rm -f "$T/disable_at"; touch "$T/etc/usb-keep-awake.disabled"
+  rm -f "$T/disable_at" "$T/etc/usb-keep-awake.enabled"
+fi
+if [[ -f $T/logout_at ]] && (( $(cat "$T/clock") >= $(cat "$T/logout_at") )); then
+  rm -f "$T/logout_at"; : >"$T/ssh"
 fi
 # A cable is unplugged: only VBUS falls, leaving stale gadget state and carrier.
 if [[ -f $T/unplug_at ]] && (( $(cat "$T/clock") >= $(cat "$T/unplug_at") )); then
@@ -54,6 +58,8 @@ fake hyprctl '[[ $1 == monitors ]] && printf "[{\"dpmsStatus\": %s}]\n" "$(cat "
 fake omarchy-shell '[[ "$*" == "lock status" ]] && echo x >>"$T/lockcalls" && printf "{\"locked\":true,\"secure\":%s}\n" "$(cat "$T/secure")"
 if [[ "$*" == "lock dark" ]]; then
   echo "omarchy-shell lock dark at $(cat "$T/clock")" >>"$T/log"
+  if [[ -f $T/ssh_at_lock ]]; then echo session >"$T/ssh"; fi
+  if [[ -f $T/ss_fails_at_lock ]]; then rm -f "$T/ssh"; fi
   if [[ -f $T/plug_at_lock ]]; then
     rm -f "$T/plug_at_lock"
     echo 1 >"$T/sys/class/power_supply/max77759-charger/present"
@@ -88,7 +94,8 @@ reset() {
   printf ' 111:         76          1  gpa10   0 Edge      KEY_POWER\n' >>"$t/proc/interrupts"
   printf ' 59:         12          0  gpa4   0 Edge      Power\n' >>"$t/proc/interrupts"
   rm -f "$t/wake_irq" "$t/sys/power/pm_wakeup_irq" "$t/on_resume" "$t/now_at" "$t/off_at" "$t/lit_at" "$t/release_at" "$t/woke_at" "$t/active" "$t/home/.local/state/omarchy/indicators/stay-awake"
-  rm -f "$disabled" "$t/disable_at" "$usb_power" "$usb_function" "$usb_state" "$usb_carrier" "$t/unplug_at" "$t/plug_at_lock"
+  rm -f "$enabled" "$legacy_disabled" "$t/disable_at" "$usb_power" "$usb_function" "$usb_state" "$usb_carrier" "$t/unplug_at" "$t/plug_at_lock"
+  rm -f "$t/ssh_at_lock" "$t/ss_fails_at_lock" "$t/logout_at"
   : >"$t/lockcalls"
 }
 # Watch until the fake clock reaches 1000 + $1.
@@ -288,37 +295,83 @@ out=$(sleepd check) && fail "check: exit 1 with the screen on"
 [[ $out == "not sleeping: the screen is on" ]] || fail "check names the reason ($out)"
 echo "ok - sleepd: check names what stops sleep"
 
-# USB data blocks automatic and power-key suspend, including a host that has
-# suspended its bus. The fixtures leave SSH, logind and media blockers clear.
+# A USB data cable alone leaves the normal timer and power key in charge.
+reset
+[[ $("$F/omamobile-usb-awake" get) == off ]] || fail "USB keep-awake defaults to off"
 for state in configured suspended; do
   reset; usb_connected "$state"
+  out=$(sleepd check) || fail "USB $state allows sleep by default ($out)"
+  watch 70
+  [[ $(first_at) == 1030 ]] || fail "USB $state preserves the normal sleep timeout"
+done
+reset; usb_connected; echo 1004 >"$t/now_at"; watch 20
+[[ $(suspends) == 1 ]] || fail "the power key can suspend with USB connected"
+reset; usb_connected; sleepd now >"$t/out"
+[[ $(suspends) == 1 ]] || fail "standalone now can suspend with USB connected"
+reset; usb_connected; echo 0 >"$usb_power"; touch "$t/plug_at_lock"; sleepd now >"$t/out"
+[[ ! -e $t/plug_at_lock && $(suspends) == 1 ]] || fail "a late USB connection allows sleep by default"
+reset; usb_connected; touch "$legacy_disabled"
+[[ $("$F/omamobile-usb-awake" get) == off ]] || fail "a legacy off setting stays off"
+out=$(sleepd check) || fail "the old disabled marker still allows sleep ($out)"
+reset; usb_connected
+mv "$F/omamobile-usb-awake" "$t/helper"
+fake omamobile-usb-awake 'echo on; exit 1'
+out=$(sleepd check) || fail "a failed preference read uses the default ($out)"
+mv "$t/helper" "$F/omamobile-usb-awake"
+echo "ok - sleepd: a USB cable alone permits automatic and power-key sleep by default"
+
+# SSH is independent of the USB preference. Keep the cable in after logout.
+reset; usb_connected; echo session >"$t/ssh"
+out=$(sleepd check) && fail "SSH must still block sleep"
+[[ $out == "not sleeping: an SSH session is open" ]] || fail "check reports SSH"
+sleepd now >"$t/out"
+[[ $(suspends) == 0 ]] || fail "standalone now respects SSH over USB"
+echo 1040 >"$t/logout_at"; watch 100
+at=$(first_at)
+[[ -n $at ]] && ((at >= 1040 && at <= 1074)) || fail "SSH logout allows sleep by the next recheck (at ${at:-never})"
+for mode in watch now; do
+  for event in ssh_at_lock ss_fails_at_lock; do
+    reset; usb_connected; touch "$t/$event"
+    if [[ $mode == watch ]]; then watch 50; else sleepd now >"$t/out"; fi
+    grep -q '^omarchy-shell lock dark' "$t/log" || fail "$mode reaches lock preparation"
+    [[ $(suspends) == 0 ]] && grep -q 'not sleeping: an SSH session is open' "$t/out" || fail "$mode protects SSH at the final check ($event)"
+  done
+done
+echo "ok - sleepd: SSH holds off USB sleep through lock preparation and releases it after logout"
+
+# An administrator can still opt in to keeping a computer connection awake.
+usb_opt_in() {
+  reset; usb_connected "$@"; touch "$enabled"
+}
+for state in configured suspended; do
+  usb_opt_in "$state"
   status=0; out=$(sleepd check) || status=$?
   [[ $status == 1 && $out == "not sleeping: USB data is connected" ]] || fail "check: USB $state is a sleep blocker (exit $status, $out)"
   watch 70
   [[ $(suspends) == 0 && $(grep -c 'not sleeping: USB data is connected' "$t/out") == 1 ]] || fail "USB $state stays awake and reports a single refusal"
 done
-reset; usb_connected; echo 1004 >"$t/now_at"; watch 20
+usb_opt_in; echo 1004 >"$t/now_at"; watch 20
 [[ $(suspends) == 0 ]] && grep -q 'not sleeping: USB data is connected' "$t/out" || fail "USB blocks a power-key request sent to the watcher"
-reset; usb_connected; sleepd now >"$t/out"
+usb_opt_in; sleepd now >"$t/out"
 [[ $(suspends) == 0 ]] && grep -q 'not sleeping: USB data is connected' "$t/out" || fail "USB blocks a power-key request with no watcher running"
 
-reset; usb_connected; echo 1040 >"$t/unplug_at"; watch 100
+usb_opt_in; echo 1040 >"$t/unplug_at"; watch 100
 at=$(first_at)
 [[ -n $at ]] && ((at >= 1040 && at <= 1074)) || fail "USB unplug allows automatic sleep by the next recheck (at ${at:-never})"
 for state in configured suspended; do
-  reset; usb_connected "$state"; echo 0 >"$usb_power"
+  usb_opt_in "$state"; echo 0 >"$usb_power"
   out=$(sleepd check) || fail "absent VBUS overrides stale gadget state $state ($out)"
 done
-reset; usb_connected; echo powered >"$usb_state"
+usb_opt_in; echo powered >"$usb_state"
 out=$(sleepd check) || fail "USB charge-only attachment allows sleep ($out)"
 sleepd now >"$t/out"
 [[ $(suspends) == 1 ]] || fail "a charger does not veto a power-key suspend"
-reset; usb_connected; echo 0 >"$usb_carrier"
+usb_opt_in; echo 0 >"$usb_carrier"
 out=$(sleepd check) || fail "a gadget without data carrier allows sleep ($out)"
-reset; usb_connected; echo other >"$usb_function"
+usb_opt_in; echo other >"$usb_function"
 out=$(sleepd check) || fail "a non-Omamobile gadget allows sleep ($out)"
 for signal in "$usb_power" "$usb_function" "$usb_state" "$usb_carrier"; do
-  reset; usb_connected; rm -f "$signal"
+  usb_opt_in; rm -f "$signal"
   out=$(sleepd check) || fail "missing USB ${signal##*/} allows sleep ($out)"
   printf '\xff\n' >"$signal"
   out=$(sleepd check) || fail "invalid USB ${signal##*/} allows sleep ($out)"
@@ -326,35 +379,25 @@ done
 
 # Connect after the first refusal check, during the lock preparation itself.
 for mode in watch now; do
-  reset; usb_connected; echo 0 >"$usb_power"; touch "$t/plug_at_lock"
+  usb_opt_in; echo 0 >"$usb_power"; touch "$t/plug_at_lock"
   if [[ $mode == watch ]]; then watch 50; else sleepd now >"$t/out"; fi
   grep -q '^omarchy-shell lock dark' "$t/log" && [[ ! -e $t/plug_at_lock ]] || fail "$mode reaches lock preparation and the USB data connection forms"
   [[ $(suspends) == 0 ]] && grep -q 'not sleeping: USB data is connected' "$t/out" || fail "$mode rechecks USB after lock preparation and before suspend"
 done
-echo "ok - sleepd: USB data blocks suspend, including late attachment, and unplugging or charging allows sleep"
+echo "ok - sleepd: USB keep-awake opt-in blocks suspend, including late attachment, and unplugging or charging allows sleep"
 
-reset; usb_connected; touch "$disabled"
-[[ $("$F/omamobile-usb-awake" get) == off ]] || fail "read the disabled preference"
-out=$(sleepd check) || fail "disabled USB guard allows ordinary suspend ($out)"
-sleepd now >"$t/out"
-[[ $(suspends) == 1 ]] || fail "power key follows the disabled USB guard at both checks"
-reset; usb_connected; touch "$disabled"; echo "session" >"$t/ssh"
-out=$(sleepd check) && fail "turning off the USB guard must still honor SSH"
-[[ $out == "not sleeping: an SSH session is open" ]] || fail "SSH still blocks sleep independently"
-reset; usb_connected; echo 1040 >"$t/disable_at"; watch 100
+usb_opt_in; echo 1040 >"$t/disable_at"; watch 100
 at=$(first_at)
 [[ -n $at ]] && ((at >= 1040 && at <= 1074)) || fail "a running watcher reads a changed preference (at ${at:-never})"
-reset; usb_connected; echo 0 >"$usb_power"; touch "$t/plug_at_lock" "$disabled"; sleepd now >"$t/out"
-[[ ! -e $t/plug_at_lock && $(suspends) == 1 ]] || fail "an attach during the final check honors the disabled preference"
-reset
-[[ $("$F/omamobile-usb-awake" get) == on ]] || fail "the preference defaults to on"
+reset; touch "$legacy_disabled"
 if (( EUID == 0 )); then
-  for value in off off on on; do
+  for value in on on off off; do
     "$F/omamobile-usb-awake" set "$value"
     [[ $("$F/omamobile-usb-awake" get) == "$value" ]] || fail "administrator can persist $value"
+    [[ ! -e $legacy_disabled ]] || fail "opting in clears the obsolete off marker"
   done
 else
-  if "$F/omamobile-usb-awake" set off 2>/dev/null; then fail "ordinary user cannot change preference"; fi
+  if "$F/omamobile-usb-awake" set on 2>/dev/null; then fail "ordinary user cannot change preference"; fi
 fi
 if "$F/omamobile-usb-awake" set invalid 2>/dev/null; then fail "invalid preference rejected"; fi
 echo "ok - sleepd: the administrator's persistent USB preference is honored on both sleep paths and on the next recheck"
